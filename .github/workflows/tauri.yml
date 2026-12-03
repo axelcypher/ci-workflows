@@ -33,6 +33,14 @@ on:
         description: Release erst als Entwurf anlegen
         type: boolean
         default: false
+      version-code-env:
+        description: Umgebungsvariable, aus der die App ihren Versionscode liest (z. B. CLOSEBY_VERSION_CODE); leer = nur CI_VERSION_CODE
+        type: string
+        default: ''
+      version-code-offset:
+        description: Versatz auf github.run_number, damit Versionscodes nach dem Umstieg weiter steigen (letzte run_number des alten Workflows); der In-App-Updater vergleicht diese Zahl
+        type: number
+        default: 0
     secrets:
       TAURI_SIGNING_PRIVATE_KEY:
         required: false
@@ -49,6 +57,17 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - name: Versionscode
+        shell: bash
+        env:
+          CODE_ENV: ${{ inputs.version-code-env }}
+          OFFSET: ${{ inputs.version-code-offset }}
+        run: |
+          # run_number zählt je Workflow-Datei neu; der Versatz hält die Codes über den Umstieg hinweg steigend.
+          code=$((GITHUB_RUN_NUMBER + OFFSET))
+          echo "CI_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          if [ -n "$CODE_ENV" ]; then echo "$CODE_ENV=$code" >> "$GITHUB_ENV"; fi
+          echo "Versionscode $code"
       - uses: actions/setup-node@v5
         with:
           # kein automatischer Paket-Cache: pnpm kommt erst per corepack
@@ -88,6 +107,17 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+      - name: Versionscode
+        shell: bash
+        env:
+          CODE_ENV: ${{ inputs.version-code-env }}
+          OFFSET: ${{ inputs.version-code-offset }}
+        run: |
+          # run_number zählt je Workflow-Datei neu; der Versatz hält die Codes über den Umstieg hinweg steigend.
+          code=$((GITHUB_RUN_NUMBER + OFFSET))
+          echo "CI_VERSION_CODE=$code" >> "$GITHUB_ENV"
+          if [ -n "$CODE_ENV" ]; then echo "$CODE_ENV=$code" >> "$GITHUB_ENV"; fi
+          echo "Versionscode $code"
       - uses: actions/setup-node@v5
         with:
           # kein automatischer Paket-Cache: pnpm kommt erst per corepack

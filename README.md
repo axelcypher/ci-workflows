@@ -53,6 +53,13 @@ jobs:
 - **concurrency** setzt der Aufrufer (je Workflow und Ref, `cancel-in-progress: true`).
 - **Template-Schutz:** In Repos, deren Name mit `template-` beginnt, läuft die CI nicht.
 
+## Versionscode bei Android und Tauri
+
+`github.run_number` zählt je Workflow-Datei von vorn. Apps, deren Updater den Versionscode vergleicht (bisher
+`run_number` des alten Workflows), bekommen beim Umstieg `version-code-offset` = letzte `run_number` des alten
+Workflows und `version-code-env` = Name der Variablen, die der Build liest (z. B. `CLOSEBY_VERSION_CODE`).
+Beide Workflows setzen daraus `CI_VERSION_CODE` und die genannte Variable auf `run_number + Versatz`.
+
 ## Bootstrap
 
 `bootstrap/bootstrap.sh <owner/repo> --group <gruppe> --thema <thema-…>` richtet ein Repo ein: Topics `typ-`/`thema-`, Branch `dev`, Branch-Schutz, Merge-Einstellungen, `RUNNER_PROFIL` und die Secrets der Gruppe aus dem Vault (Mount `apps`, Zuordnung in `bootstrap/profiles.yaml`). Secret-Werte gehen per Pipe an `gh secret set` und erscheinen nie in der Ausgabe; fehlt ein Wert im Vault, wird das Secret mit Warnung übersprungen. `--dry-run` zeigt nur, was passieren würde.
