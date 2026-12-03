@@ -8,6 +8,9 @@ name: Container (reusable)
 #   release-on-main     -> Push auf main mit neuer Version (version-command) wirkt wie der Tag: Image, Deploy-PR,
 #                          danach legt der Workflow Tag und GitHub-Release vX.Y.Z an
 # Kein direkter Zugriff auf Hosts: Argo CD oder Komodo rollen den Deploy-PR aus.
+# Prüfbefehl mit node-/python-/go-version, Smoke-Test des Images mit smoke-command (Variable IMAGE),
+# mehrere Deploy-Ziele (z. B. k3s und Docker) mit deploy-targets.
+# Der Aufrufer gibt contents: write und packages: write (Release-Job), auch ohne release-on-main.
 
 on:
   workflow_call:
@@ -42,6 +45,22 @@ on:
         description: Prüfbefehl des Repos (Lint, Tests), läuft vor dem Build; leer = keiner
         type: string
         default: ''
+      node-version:
+        description: Node für den Prüfbefehl (z. B. '22' oder 'file:.nvmrc'); leer = was der Runner hat
+        type: string
+        default: ''
+      python-version:
+        description: Python für den Prüfbefehl (z. B. '3.13'); leer = was der Runner hat
+        type: string
+        default: ''
+      go-version:
+        description: Go für den Prüfbefehl ('file:go.mod' oder z. B. '1.25'); leer = was der Runner hat
+        type: string
+        default: ''
+      smoke-command:
+        description: Prüft das gebaute Image (Variable IMAGE), im Testbuild und vor jedem Push; leer = keine
+        type: string
+        default: ''
       deploy-repo:
         description: GitOps-Repo für den Deploy-PR (axelcypher/gitops-homelab bzw. axelcypher/gitops-gameserver); leer = kein Deploy
         type: string
@@ -56,6 +75,10 @@ on:
         default: yaml
       deploy-key:
         description: yq-Pfad (z. B. .controllers.main.containers.main.image.tag) oder Variablenname (z. B. APP_IMAGE_VERSION)
+        type: string
+        default: ''
+      deploy-targets:
+        description: Mehrere Ziele im selben Deploy-PR, je Zeile „<datei> <yaml|env> <schlüssel>“; ergänzt deploy-file/-kind/-key
         type: string
         default: ''
     secrets:
@@ -120,6 +143,32 @@ jobs:
         uses: hadolint/hadolint-action@v3.1.0
         with:
           dockerfile: ${{ steps.meta.outputs.dockerfile }}
+      - name: Werkzeug-Versionen
+        id: tools
+        if: inputs.check-command != ''
+        env:
+          NODE_IN: ${{ inputs.node-version }}
+          GO_IN: ${{ inputs.go-version }}
+        run: |
+          # „file:<pfad>“ liest die Version aus einer Datei (.nvmrc, go.mod), sonst ist es die Version selbst
+          for t in node go; do
+            name="${t^^}_IN"; v="${!name}"
+            if [[ "$v" == file:* ]]; then echo "${t}_file=${v#file:}"; else echo "${t}_version=${v}"; fi
+          done >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v5
+        if: inputs.check-command != '' && inputs.node-version != ''
+        with:
+          node-version: ${{ steps.tools.outputs.node_version }}
+          node-version-file: ${{ steps.tools.outputs.node_file }}
+      - uses: actions/setup-python@v6
+        if: inputs.check-command != '' && inputs.python-version != ''
+        with:
+          python-version: ${{ inputs.python-version }}
+      - uses: actions/setup-go@v6
+        if: inputs.check-command != '' && inputs.go-version != ''
+        with:
+          go-version: ${{ steps.tools.outputs.go_version }}
+          go-version-file: ${{ steps.tools.outputs.go_file }}
       - name: Prüfbefehl des Repos
         if: inputs.check-command != ''
         env:
@@ -148,6 +197,21 @@ jobs:
           file: ${{ needs.checks.outputs.dockerfile }}
           platforms: ${{ inputs.platforms }}
           push: false
+      - name: Image für den Smoke-Test laden
+        if: inputs.smoke-command != ''
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ needs.checks.outputs.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: ci-smoke:local
+      - name: Smoke-Test
+        if: inputs.smoke-command != ''
+        env:
+          IMAGE: ci-smoke:local
+          SMOKE: ${{ inputs.smoke-command }}
+        run: bash -euo pipefail -c "$SMOKE"
 
   image:
     name: Image bauen und pushen
@@ -167,6 +231,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image für den Smoke-Test laden
+        if: inputs.smoke-command != ''
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ needs.checks.outputs.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: ci-smoke:local
+      - name: Smoke-Test
+        if: inputs.smoke-command != ''
+        env:
+          IMAGE: ci-smoke:local
+          SMOKE: ${{ inputs.smoke-command }}
+        run: bash -euo pipefail -c "$SMOKE"
       - id: tags
         uses: docker/metadata-action@v5
         with:
@@ -213,20 +292,30 @@ jobs:
       DEPLOY_FILE: ${{ inputs.deploy-file }}
       DEPLOY_KIND: ${{ inputs.deploy-kind }}
       DEPLOY_KEY: ${{ inputs.deploy-key }}
+      DEPLOY_TARGETS: ${{ inputs.deploy-targets }}
       TAG: ${{ needs.checks.outputs.tag }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
       - name: Eingaben prüfen
         run: |
           test -n "$TOKEN" || { echo "::error::Secret DEPLOY_TOKEN fehlt"; exit 1; }
-          test -n "$DEPLOY_FILE" -a -n "$DEPLOY_KEY" || { echo "::error::deploy-file und deploy-key setzen"; exit 1; }
+          {
+            [ -n "$DEPLOY_FILE" ] && echo "$DEPLOY_FILE ${DEPLOY_KIND:-yaml} $DEPLOY_KEY"
+            printf '%s\n' "$DEPLOY_TARGETS"
+          } | sed 's/#.*//' | awk 'NF' > "$RUNNER_TEMP/targets"
+          test -s "$RUNNER_TEMP/targets" || { echo "::error::deploy-file/deploy-key oder deploy-targets setzen"; exit 1; }
+          while read -r file kind key rest; do
+            [ -n "$key" ] && [ -z "$rest" ] || { echo "::error::Deploy-Ziel „$file $kind $key $rest“: erwartet <datei> <yaml|env> <schlüssel>"; exit 1; }
+            case "$kind" in yaml|env) ;; *) echo "::error::$file: Art muss yaml oder env sein, nicht $kind"; exit 1 ;; esac
+          done < "$RUNNER_TEMP/targets"
+          grep -q ' yaml ' "$RUNNER_TEMP/targets" && echo "NEED_YQ=true" >> "$GITHUB_ENV" || true
       - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.deploy-repo }}
           token: ${{ secrets.DEPLOY_TOKEN }}
           path: gitops
       - name: yq bereitstellen
-        if: inputs.deploy-kind == 'yaml'
+        if: env.NEED_YQ == 'true'
         run: |
           command -v yq >/dev/null && yq --version | grep -q mikefarah && exit 0
           mkdir -p "$RUNNER_TEMP/bin"
@@ -238,16 +327,18 @@ jobs:
         run: |
           app="${GITHUB_REPOSITORY#*/}"
           branch="deploy/${app}-${TAG}"
-          test -f "$DEPLOY_FILE" || { echo "::error::$DEPLOY_FILE fehlt in $DEPLOY_REPO"; exit 1; }
           git checkout -b "$branch"
-          case "$DEPLOY_KIND" in
-            yaml) yq -i "${DEPLOY_KEY} = \"${TAG}\"" "$DEPLOY_FILE"
-                  test "$(yq "${DEPLOY_KEY}" "$DEPLOY_FILE")" = "$TAG" ;;
-            env)  grep -q "^${DEPLOY_KEY}=" "$DEPLOY_FILE" || { echo "::error::${DEPLOY_KEY} fehlt in $DEPLOY_FILE"; exit 1; }
-                  sed -i "s|^${DEPLOY_KEY}=.*|${DEPLOY_KEY}=${TAG}|" "$DEPLOY_FILE" ;;
-            *)    echo "::error::deploy-kind muss yaml oder env sein"; exit 1 ;;
-          esac
-          if git diff --quiet; then echo "Tag ${TAG} steht schon in ${DEPLOY_FILE}"; exit 0; fi
+          while read -r file kind key; do
+            test -f "$file" || { echo "::error::$file fehlt in $DEPLOY_REPO"; exit 1; }
+            case "$kind" in
+              yaml) yq -i "${key} = \"${TAG}\"" "$file"
+                    test "$(yq "${key}" "$file")" = "$TAG" ;;
+              env)  grep -q "^${key}=" "$file" || { echo "::error::${key} fehlt in $file"; exit 1; }
+                    sed -i "s|^${key}=.*|${key}=${TAG}|" "$file" ;;
+            esac
+            echo "$file: $key = $TAG"
+          done < "$RUNNER_TEMP/targets"
+          if git diff --quiet; then echo "Tag ${TAG} steht schon in allen Zielen"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "deploy(${app}): ${TAG}"
