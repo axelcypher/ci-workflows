@@ -30,6 +30,8 @@ Keine zentralen Workflows und keine Templates: GitOps (Tobias 03.12.), Forks und
 
 Obsidian-Plugins nehmen auch Tags ohne `v` an (Obsidian erwartet als Release-Tag die Version aus `manifest.json`).
 
+**Release ohne Tag von Hand (`release-on-main`, bisher in `container.yml` und `obsidian-plugin.yml`):** Ein Push auf den Default-Branch mit einer Version, für die es noch keinen Tag gibt, wirkt wie der Tag: Image bzw. Release-Dateien, Deploy-PR, danach legt der Workflow Tag und GitHub-Release an. Die Version kommt aus `package.json`, `VERSION` oder `version-command` (Obsidian: `manifest.json`). Ablauf wie bei Latinum: `main` bekommt nur PRs aus `dev`, der Merge mit erhöhter Version ist das Release. Der Aufrufer braucht dafür `permissions: contents: write`.
+
 ## Einbinden
 
 Jedes Repo hat eine kurze `.github/workflows/ci.yml` (aus dem Template), die den Workflow seiner Gruppe aufruft:

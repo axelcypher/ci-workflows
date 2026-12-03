@@ -5,6 +5,8 @@ name: Container (reusable)
 #   Push auf dev        -> Prüfungen, Image :dev und :sha-<kurz>
 #   Push auf main       -> nur Prüfungen
 #   Tag vX.Y.Z auf main -> Image :X.Y.Z, :vX.Y.Z, :latest, danach Deploy-PR in gitops-homelab bzw. gitops-gameserver
+#   release-on-main     -> Push auf main mit neuer Version (version-command) wirkt wie der Tag: Image, Deploy-PR,
+#                          danach legt der Workflow Tag und GitHub-Release vX.Y.Z an
 # Kein direkter Zugriff auf Hosts: Argo CD oder Komodo rollen den Deploy-PR aus.
 
 on:
@@ -28,6 +30,14 @@ on:
       platforms:
         type: string
         default: linux/amd64
+      release-on-main:
+        description: Neue Version auf main (Merge dev -> main) ist ein Release, ohne dass jemand einen Tag setzt
+        type: boolean
+        default: false
+      version-command:
+        description: Gibt die Version aus (ohne v); leer = version aus package.json, sonst Datei VERSION
+        type: string
+        default: ''
       check-command:
         description: Prüfbefehl des Repos (Lint, Tests), läuft vor dem Build; leer = keiner
         type: string
@@ -62,6 +72,8 @@ jobs:
     outputs:
       image: ${{ steps.meta.outputs.image }}
       dockerfile: ${{ steps.meta.outputs.dockerfile }}
+      release: ${{ steps.release.outputs.release }}
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -78,6 +90,32 @@ jobs:
           test -f "$dockerfile" || { echo "::error::Dockerfile fehlt: $dockerfile"; exit 1; }
           echo "image=${image,,}" >> "$GITHUB_OUTPUT"
           echo "dockerfile=$dockerfile" >> "$GITHUB_OUTPUT"
+      - name: Release?
+        id: release
+        env:
+          ON_MAIN: ${{ inputs.release-on-main && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          VERSION_CMD: ${{ inputs.version-command }}
+        run: |
+          release=false tag=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            release=true tag="$GITHUB_REF_NAME"
+          elif [ "$ON_MAIN" = true ]; then
+            if [ -n "$VERSION_CMD" ]; then version="$(bash -euo pipefail -c "$VERSION_CMD")"
+            elif [ -f package.json ] && [ "$(jq -r '.version // ""' package.json)" != "" ]; then version="$(jq -r .version package.json)"
+            elif [ -f VERSION ]; then version="$(tr -d ' \n\r' < VERSION)"
+            else echo "::error::release-on-main braucht eine Version (package.json, VERSION oder version-command)"; exit 1
+            fi
+            version="${version#v}"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "::error::Version '$version' ist kein X.Y.Z"; exit 1; }
+            if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+              echo "v$version gibt es schon, kein Release."
+            else
+              release=true tag="v$version"
+            fi
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release: $release ${tag}"
       - name: hadolint
         uses: hadolint/hadolint-action@v3.1.0
         with:
@@ -113,7 +151,7 @@ jobs:
 
   image:
     name: Image bauen und pushen
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || needs.checks.outputs.release == 'true')
     needs: checks
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
@@ -137,9 +175,9 @@ jobs:
           tags: |
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
             type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
-            type=semver,pattern={{version}}
-            type=semver,pattern=v{{version}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{version}},value=${{ needs.checks.outputs.tag }},enable=${{ needs.checks.outputs.release == 'true' }}
+            type=semver,pattern=v{{version}},value=${{ needs.checks.outputs.tag }},enable=${{ needs.checks.outputs.release == 'true' }}
+            type=raw,value=latest,enable=${{ needs.checks.outputs.release == 'true' }}
       - uses: docker/build-push-action@v6
         with:
           context: ${{ inputs.context }}
@@ -149,9 +187,23 @@ jobs:
           tags: ${{ steps.tags.outputs.tags }}
           labels: ${{ steps.tags.outputs.labels }}
 
+  release:
+    name: Tag und GitHub-Release
+    if: needs.checks.outputs.release == 'true' && !startsWith(github.ref, 'refs/tags/')
+    needs: [checks, image]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: write
+    steps:
+      - name: Tag und Release anlegen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.checks.outputs.tag }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+
   deploy:
     name: Deploy-PR im GitOps-Repo
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && inputs.deploy-repo != ''
+    if: needs.checks.outputs.release == 'true' && inputs.deploy-repo != ''
     needs: [checks, image]
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
@@ -161,7 +213,7 @@ jobs:
       DEPLOY_FILE: ${{ inputs.deploy-file }}
       DEPLOY_KIND: ${{ inputs.deploy-kind }}
       DEPLOY_KEY: ${{ inputs.deploy-key }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.checks.outputs.tag }}
       TOKEN: ${{ secrets.DEPLOY_TOKEN }}
     steps:
       - name: Eingaben prüfen
