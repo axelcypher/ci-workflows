@@ -1,0 +1,165 @@
+name: Android (reusable)
+
+# Standard der Gruppe Android-Apps (homelab-docs: GitHub-Repos nach Gruppen).
+#   PR gegen dev/main   -> Prüfungen (Lint, Unit-Tests), Debug-Build ohne Veröffentlichung
+#   Push auf dev        -> Prüfungen, signierte Release-APK als Artefakt des Laufs
+#   Push auf main       -> nur Prüfungen
+#   Tag vX.Y.Z auf main -> signierte APK und AAB im GitHub-Release
+# Secrets nach „Secret-Namen“: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+# ANDROID_KEY_PASSWORD. Gradle liest sie als Umgebungsvariablen; der Keystore liegt nur während des Laufs
+# als Datei unter $RUNNER_TEMP (ANDROID_KEYSTORE_FILE).
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        type: string
+        default: '"ubuntu-latest"'
+      app-dir:
+        description: Ordner mit gradlew
+        type: string
+        default: '.'
+      module:
+        description: Gradle-Modul der App
+        type: string
+        default: app
+      java-version:
+        type: string
+        default: '21'
+      check-tasks:
+        description: Gradle-Tasks der Prüfungen
+        type: string
+        default: lint testDebugUnitTest
+      check-command:
+        description: Zusätzlicher Prüfbefehl; leer = keiner
+        type: string
+        default: ''
+      files-base64:
+        description: Weitere Dateien aus Secrets, je Zeile <Secret-Name>=<Zielpfad>, z. B. GOOGLE_SERVICES_JSON_BASE64=app/google-services.json (Werte über das Secret FILES_JSON)
+        type: string
+        default: ''
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+      FILES_JSON:
+        description: JSON-Objekt {"<Secret-Name>":"<Base64>"} für files-base64, z. B. toJSON(secrets) im Aufrufer
+        required: false
+
+jobs:
+  checks:
+    name: Prüfungen
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Dateien aus Secrets
+        if: inputs.files-base64 != ''
+        env:
+          MAP: ${{ inputs.files-base64 }}
+          FILES: ${{ secrets.FILES_JSON }}
+        working-directory: ${{ inputs.app-dir }}
+        run: |
+          while IFS='=' read -r name target; do
+            [ -n "$name" ] || continue
+            value="$(jq -r --arg n "$name" '.[$n] // empty' <<< "${FILES:-"{}"}")"
+            [ -n "$value" ] || { echo "::warning::Secret $name fehlt, $target wird nicht angelegt"; continue; }
+            mkdir -p "$(dirname "$target")"
+            printf '%s' "$value" | base64 -d > "$target"
+          done <<< "$MAP"
+      - name: Tag liegt auf main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag liegt nicht auf main"; exit 1; }
+      - name: Gradle-Prüfungen
+        working-directory: ${{ inputs.app-dir }}
+        env:
+          TASKS: ${{ inputs.check-tasks }}
+        run: ./gradlew --no-daemon $TASKS
+      - name: Prüfungen des Repos
+        if: inputs.check-command != ''
+        working-directory: ${{ inputs.app-dir }}
+        env:
+          CHECK: ${{ inputs.check-command }}
+        run: bash -euo pipefail -c "$CHECK"
+      - name: Debug-Build (PR)
+        if: github.event_name == 'pull_request'
+        working-directory: ${{ inputs.app-dir }}
+        run: ./gradlew --no-daemon :${{ inputs.module }}:assembleDebug
+
+  release-build:
+    name: Signierter Build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))
+    needs: checks
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: write
+    env:
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Dateien aus Secrets
+        if: inputs.files-base64 != ''
+        env:
+          MAP: ${{ inputs.files-base64 }}
+          FILES: ${{ secrets.FILES_JSON }}
+        working-directory: ${{ inputs.app-dir }}
+        run: |
+          while IFS='=' read -r name target; do
+            [ -n "$name" ] || continue
+            value="$(jq -r --arg n "$name" '.[$n] // empty' <<< "${FILES:-"{}"}")"
+            [ -n "$value" ] || { echo "::warning::Secret $name fehlt, $target wird nicht angelegt"; continue; }
+            mkdir -p "$(dirname "$target")"
+            printf '%s' "$value" | base64 -d > "$target"
+          done <<< "$MAP"
+      - name: Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::ANDROID_KEYSTORE_BASE64 fehlt"; exit 1; }
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: Build
+        working-directory: ${{ inputs.app-dir }}
+        run: ./gradlew --no-daemon :${{ inputs.module }}:assembleRelease :${{ inputs.module }}:bundleRelease
+      - name: Artefakt (dev)
+        if: github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-${{ github.sha }}
+          path: |
+            ${{ inputs.app-dir }}/${{ inputs.module }}/build/outputs/apk/release/*.apk
+            ${{ inputs.app-dir }}/${{ inputs.module }}/build/outputs/bundle/release/*.aab
+          retention-days: 14
+      - name: GitHub-Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OUT: ${{ inputs.app-dir }}/${{ inputs.module }}/build/outputs
+        run: |
+          shopt -s nullglob
+          files=("$OUT"/apk/release/*.apk "$OUT"/bundle/release/*.aab)
+          [ ${#files[@]} -gt 0 ] || { echo "::error::keine APK/AAB gefunden"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+      - name: Keystore entfernen
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"

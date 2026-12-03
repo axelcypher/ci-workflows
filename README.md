@@ -1,0 +1,64 @@
+# ci-workflows
+
+Zentrale, wiederverwendbare GitHub-Actions-Workflows für alle Repos von axelcypher, je Funktionsgruppe einer. Dazu das Bootstrap-Skript, das ein Repo nach dem Standard seiner Gruppe einrichtet, und der Drift-Wächter.
+
+Regeln und Standards: Obsidian-Vault, `homelab-docs/docs/apps/GitHub-Repos nach Gruppen.md`. Dieses Repo setzt sie um; ändert sich dort etwas, wird es hier nachgezogen und umgekehrt.
+
+## Workflows
+
+| Workflow | Gruppe | Template |
+| --- | --- | --- |
+| `container.yml` | Container-Dienste: Image nach GHCR, Deploy-PR in gitops-homelab bzw. gitops-gameserver beim Release | template-container |
+| `ha-addon.yml` | HA-Add-ons: addon-linter, Multi-Arch-Image, Version in `config.yaml`, Release | template-ha-addon |
+| `tauri.yml` | Desktop-Apps (Tauri): Build je Plattform, signiertes Release mit Updater-Datei | template-tauri |
+| `android.yml` | Android-Apps: Lint, Tests, signierte APK und AAB | template-android |
+| `obsidian-plugin.yml` | Obsidian-Plugins: Versions-Check, Pre-Release `dev`, Release mit `main.js`, `manifest.json`, `styles.css` | template-obsidian-plugin |
+| `wow-addon.yml` | WoW-Addons: luacheck, TOC-Check, BigWigs-Packager | template-wow-addon |
+| `doku.yml` | Doku und Vault: `validate-vault.mjs` | template-doku |
+| `drift.yml` | Drift-Wächter, wöchentlich aus einem privaten Repo | – |
+
+Keine zentralen Workflows und keine Templates: GitOps (Tobias 03.12.), Forks und Spiegel, Anki-Addons (nur Topics). Native Windows-Apps (Latinum) folgen, wenn der Windows-Standard bestätigt ist; Browser-Erweiterungen, wenn ihr Standard steht.
+
+## Ablauf für alle Gruppen
+
+| Ereignis | Was passiert |
+| --- | --- |
+| PR gegen `dev` oder `main` | Prüfungen: Lint, Tests, Build ohne Veröffentlichung |
+| Push auf `dev` | Prüfungen und Testbuild (Image `:dev` und `:sha-<kurz>`, App als Artefakt) |
+| Push auf `main` | nur Prüfungen |
+| Tag `v*` auf `main` | Release; bei Container-Diensten danach der Deploy-PR |
+
+Obsidian-Plugins nehmen auch Tags ohne `v` an (Obsidian erwartet als Release-Tag die Version aus `manifest.json`).
+
+## Einbinden
+
+Jedes Repo hat eine kurze `.github/workflows/ci.yml` (aus dem Template), die den Workflow seiner Gruppe aufruft:
+
+```yaml
+jobs:
+  ci:
+    if: ${{ !startsWith(github.event.repository.name, 'template-') }}
+    uses: axelcypher/ci-workflows/.github/workflows/container.yml@v1
+    with:
+      runs-on: ${{ … Runner-Ausdruck aus dem Template … }}
+    secrets: inherit
+```
+
+- **Version:** `@v1` ist ein beweglicher Tag auf dem letzten kompatiblen Stand. Brechende Änderungen bekommen `v2`; die Repos ziehen dann bewusst nach.
+- **Runner:** öffentliche Repos immer GitHub-hosted. Private Repos nach der Variable `RUNNER_PROFIL`: `homelab` = Docker-Runner auf vm-docker-01/-02 (`["self-hosted","homelab"]`), `switch` = Schalter `CI_RUNNER` (`helen` → `helen-linux`, sonst GitHub-hosted). Der Ausdruck steht fertig im Template.
+- **concurrency** setzt der Aufrufer (je Workflow und Ref, `cancel-in-progress: true`).
+- **Template-Schutz:** In Repos, deren Name mit `template-` beginnt, läuft die CI nicht.
+
+## Bootstrap
+
+`bootstrap/bootstrap.sh <owner/repo> --group <gruppe> --thema <thema-…>` richtet ein Repo ein: Topics `typ-`/`thema-`, Branch `dev`, Branch-Schutz, Merge-Einstellungen, `RUNNER_PROFIL` und die Secrets der Gruppe aus dem Vault (Mount `apps`, Zuordnung in `bootstrap/profiles.yaml`). Secret-Werte gehen per Pipe an `gh secret set` und erscheinen nie in der Ausgabe; fehlt ein Wert im Vault, wird das Secret mit Warnung übersprungen. `--dry-run` zeigt nur, was passieren würde.
+
+Secrets lassen sich nicht in einem Template ablegen: GitHub kopiert beim Erzeugen aus einem Template nur Dateien. Deshalb setzt sie das Bootstrap.
+
+## Drift-Wächter
+
+`drift.yml` ruft `drift/drift.sh` auf und prüft wöchentlich jedes aktive Repo: ein `typ-` und ein `thema-`Topic, Branch `dev`, Aufruf des Gruppen-Workflows mit `concurrency`, keine eigenen Runner in öffentlichen Repos, Secrets der Gruppe vorhanden und keine alten Secret-Namen. Der Bericht landet als Issue „Drift-Bericht“ im aufrufenden privaten Repo; ohne Befunde wird das Issue geschlossen.
+
+## Designschema
+
+Templates verweisen auf das gemeinsame Designschema ihrer Gruppe (Gruppenseite, Abschnitt Designschema): Latinum nach tessera, die ophir-Apps nach ophir-cards, WoW Retail grau/gold und Forever bronze, Browser-Erweiterungen ein gemeinsames Design.

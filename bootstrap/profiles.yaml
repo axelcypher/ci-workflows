@@ -1,0 +1,116 @@
+# Profile je Funktionsgruppe für bootstrap.sh und den Drift-Wächter.
+# Quelle der Regeln: homelab-docs/docs/apps/GitHub-Repos nach Gruppen.md
+#
+# secrets: Name im Repo -> Ort im Vault (Mount apps). {app} wird durch den App-Namen ersetzt
+#          (Standard: Repo-Name; überschreibbar mit --app). Fehlt ein Wert im Vault, wird das Secret
+#          mit Warnung übersprungen. Werte werden nie ausgegeben, sie gehen per Pipe an `gh secret set`.
+# variables: Name -> fester Wert oder vault:<pfad>#<schlüssel> (öffentliche Werte, z. B. Updater-Pubkey).
+# workflow: Datei in ci-workflows, die die Template-ci.yml aufruft.
+
+defaults:
+  branches: [main, dev]
+  protect: [main, dev]
+  vault_mount: apps
+
+groups:
+  container:
+    typ: typ-container
+    workflow: container.yml
+    secrets:
+      DEPLOY_TOKEN: extern/github/gitops-homelab-rw#GITHUB_PAT
+    variables: {}
+
+  ha-addon:
+    typ: typ-ha-addon
+    workflow: ha-addon.yml
+    secrets: {}
+    variables: {}
+
+  tauri:
+    # Vault-Pfade für Tauri- und Android-Keys sind noch nicht festgelegt (Vorschlag, nach Vault KV-Struktur
+    # abstimmen); solange nichts im Vault liegt, überspringt bootstrap.sh die Secrets mit Warnung.
+    typ: typ-tauri
+    workflow: tauri.yml
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: windows/{app}/tauri#TAURI_SIGNING_PRIVATE_KEY
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: windows/{app}/tauri#TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+    variables:
+      TAURI_UPDATER_PUBKEY: vault:windows/{app}/tauri#TAURI_UPDATER_PUBKEY
+
+  android:
+    typ: typ-android
+    workflow: android.yml
+    secrets:
+      ANDROID_KEYSTORE_BASE64: server/{app}/android#ANDROID_KEYSTORE_BASE64
+      ANDROID_KEYSTORE_PASSWORD: server/{app}/android#ANDROID_KEYSTORE_PASSWORD
+      ANDROID_KEY_ALIAS: server/{app}/android#ANDROID_KEY_ALIAS
+      ANDROID_KEY_PASSWORD: server/{app}/android#ANDROID_KEY_PASSWORD
+    variables: {}
+
+  windows-app:
+    # Template folgt erst, wenn Tobias den Windows-Standard bestätigt hat.
+    typ: typ-windows-app
+    workflow: ''
+    secrets:
+      LATINUM_SIGN_PFX_BASE64: windows/latinum/agent#CODESIGN_PFX_BASE64
+      LATINUM_SIGN_PASSWORD: windows/latinum/agent#CODESIGN_PASSWORD
+    variables: {}
+
+  obsidian-plugin:
+    typ: typ-obsidian-plugin
+    workflow: obsidian-plugin.yml
+    secrets: {}
+    variables: {}
+
+  wow-addon:
+    typ: typ-wow-addon
+    workflow: wow-addon.yml
+    secrets: {}
+    variables: {}
+
+  doku:
+    typ: typ-doku
+    workflow: doku.yml
+    secrets: {}
+    variables: {}
+
+  gitops:
+    # Kein Template (Tobias 03.12.); Bootstrap setzt nur Topics, Branch-Schutz und Runner-Profil.
+    typ: typ-gitops
+    workflow: ''
+    branches: [main]
+    protect: [main]
+    secrets: {}
+    variables: {}
+
+  browser-extension:
+    # Standard noch offen.
+    typ: typ-browser-extension
+    workflow: ''
+    secrets: {}
+    variables: {}
+
+  anki-addon:
+    # Nur Topics (Tobias 03.12.).
+    typ: typ-anki-addon
+    workflow: ''
+    branches: [main]
+    protect: []
+    secrets: {}
+    variables: {}
+
+# Erlaubte Themen-Topics (Tobias' thematische Einteilung).
+themen:
+  - thema-homelab
+  - thema-homelab-app
+  - thema-webapp
+  - thema-homeassistant
+  - thema-tauri
+  - thema-latinum
+  - thema-android
+  - thema-obsidian
+  - thema-veil
+  - thema-wow
+  - thema-anki
+  - thema-qmk
+  - thema-spiegel

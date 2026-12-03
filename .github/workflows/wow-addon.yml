@@ -1,0 +1,109 @@
+name: WoW-Addon (reusable)
+
+# Standard der Gruppe WoW-Addons (homelab-docs: GitHub-Repos nach Gruppen).
+#   PR gegen dev/main   -> luacheck mit WoW-Globals, TOC-Check, Generator ohne Änderung, Testpaket als Artefakt
+#   Push auf dev        -> Prüfungen, Test-ZIP als Artefakt
+#   Push auf main       -> nur Prüfungen
+#   Tag v* (bzw. <addon>-v*) auf main -> BigWigs-Packager baut das ZIP mit den Bibliotheken aus .pkgmeta,
+#                          GitHub-Release mit Changelog; kein Upload zu CurseForge oder Wago
+# Designschema: Retail grau/gold, Forever bronze (Gruppenseite, Abschnitt Designschema).
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        type: string
+        default: '"ubuntu-latest"'
+      generator-command:
+        description: Generator für Daten-Addons (z. B. python3 tools/build_data.py); darf keine Änderung erzeugen; leer = keiner
+        type: string
+        default: ''
+      check-command:
+        description: Zusätzlicher Prüfbefehl; leer = keiner
+        type: string
+        default: ''
+      packager-args:
+        description: Zusätzliche Argumente für den BigWigs-Packager (z. B. -g classic, -m .pkgmeta-forever)
+        type: string
+        default: ''
+
+jobs:
+  checks:
+    name: Prüfungen
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: luacheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq luarocks > /dev/null
+          sudo luarocks install luacheck > /dev/null
+          # Die WoW-Globals stehen in der .luacheckrc des Repos (aus dem Template).
+          luacheck . --exclude-files 'Libs/**' '.release/**'
+      - name: TOC-Check
+        run: |
+          shopt -s globstar nullglob
+          tocs=(**/*.toc)
+          [ ${#tocs[@]} -gt 0 ] || { echo "::error::keine .toc gefunden"; exit 1; }
+          tag=""
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then tag="${GITHUB_REF_NAME##*v}"; fi
+          for toc in "${tocs[@]}"; do
+            [[ "$toc" == Libs/* || "$toc" == .release/* ]] && continue
+            grep -Eq '^## Interface: *[0-9]' "$toc" || { echo "::error file=$toc::## Interface fehlt"; exit 1; }
+            v="$(sed -n 's/^## Version: *//p' "$toc" | tr -d '\r')"
+            [ -n "$v" ] || { echo "::error file=$toc::## Version fehlt"; exit 1; }
+            if [ -n "$tag" ] && [ "$v" != "@project-version@" ] && [ "$v" != "$tag" ]; then
+              echo "::error file=$toc::## Version $v passt nicht zum Tag $GITHUB_REF_NAME"; exit 1
+            fi
+          done
+      - name: Generator erzeugt keine Änderung
+        if: inputs.generator-command != ''
+        env:
+          GEN: ${{ inputs.generator-command }}
+        run: |
+          bash -euo pipefail -c "$GEN"
+          git diff --exit-code || { echo "::error::Generator hat Dateien geändert, bitte lokal laufen lassen und committen"; exit 1; }
+      - name: Tag liegt auf main
+        if: startsWith(github.ref, 'refs/tags/')
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag liegt nicht auf main"; exit 1; }
+      - name: Prüfungen des Repos
+        if: inputs.check-command != ''
+        env:
+          CHECK: ${{ inputs.check-command }}
+        run: bash -euo pipefail -c "$CHECK"
+
+  package:
+    name: Paket
+    needs: checks
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Testpaket (ohne Upload)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: BigWigsMods/packager@v2
+        with:
+          args: -d -z ${{ inputs.packager-args }}
+      - name: Test-ZIP aus dem Paketordner
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: cd .release && zip -qr "../addon-${GITHUB_SHA::7}.zip" . -x '*.zip'
+      - uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        with:
+          name: addon-${{ github.sha }}
+          path: addon-*.zip
+          retention-days: 14
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: BigWigsMods/packager@v2
+        env:
+          GITHUB_OAUTH: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: ${{ inputs.packager-args }}

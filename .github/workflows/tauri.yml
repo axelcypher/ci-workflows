@@ -1,0 +1,150 @@
+name: Tauri (reusable)
+
+# Standard der Gruppe Desktop-Apps (Tauri) (homelab-docs: GitHub-Repos nach Gruppen).
+#   PR gegen dev/main   -> Prüfungen, Build je Plattform ohne Veröffentlichung
+#   Push auf dev        -> Prüfungen, Build je Plattform als Artefakt des Laufs
+#   Push auf main       -> nur Prüfungen
+#   Tag vX.Y.Z auf main -> signierter Build je Plattform im GitHub-Release mit Updater-Datei (latest.json)
+# Secrets nach „Secret-Namen“: TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner der Prüfungen als JSON
+        type: string
+        default: '"ubuntu-latest"'
+      platforms:
+        description: Build-Matrix als JSON-Liste von {"runner":<Runner als JSON-Wert>,"args":"<tauri build Argumente>"}
+        type: string
+        default: '[{"runner":"ubuntu-22.04","args":""},{"runner":"windows-latest","args":""}]'
+      app-dir:
+        description: Ordner mit package.json und src-tauri
+        type: string
+        default: '.'
+      node-version:
+        type: string
+        default: '22'
+      check-command:
+        description: Prüfbefehl (Lint, Typecheck, Tests, cargo clippy/test); leer = keiner
+        type: string
+        default: ''
+      release-draft:
+        description: Release erst als Entwurf anlegen
+        type: boolean
+        default: false
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+
+jobs:
+  checks:
+    name: Prüfungen
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Versionen stimmen überein (package.json, tauri.conf.json, Cargo.toml)
+        working-directory: ${{ inputs.app-dir }}
+        run: |
+          pkg="$(jq -r '.version' package.json)"
+          conf="$(jq -r '.version // empty' src-tauri/tauri.conf.json)"
+          cargo_v="$(sed -n 's/^version *= *"\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)"
+          [ -z "$conf" ] || [ "$conf" = "$pkg" ] || [ "$conf" = "../package.json" ] || { echo "::error::tauri.conf.json $conf ≠ package.json $pkg"; exit 1; }
+          [ "$cargo_v" = "$pkg" ] || { echo "::error::Cargo.toml $cargo_v ≠ package.json $pkg"; exit 1; }
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [ "${GITHUB_REF_NAME#v}" = "$pkg" ] || { echo "::error::Tag $GITHUB_REF_NAME passt nicht zu Version $pkg"; exit 1; }
+          fi
+      - name: Tag liegt auf main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag liegt nicht auf main"; exit 1; }
+      - name: Prüfungen des Repos
+        if: inputs.check-command != ''
+        working-directory: ${{ inputs.app-dir }}
+        env:
+          CHECK: ${{ inputs.check-command }}
+        run: bash -euo pipefail -c "$CHECK"
+
+  build:
+    name: Build ${{ matrix.p.runner }} ${{ matrix.p.args }}
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v')
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        p: ${{ fromJSON(inputs.platforms) }}
+    runs-on: ${{ matrix.p.runner }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ inputs.app-dir }}/src-tauri -> target
+      - name: Linux-Abhängigkeiten
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Abhängigkeiten
+        working-directory: ${{ inputs.app-dir }}
+        run: |
+          if [ -f package-lock.json ]; then npm ci
+          elif [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile
+          else npm install; fi
+        shell: bash
+      - name: Build (Release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: ${{ inputs.app-dir }}
+          args: ${{ matrix.p.args }}
+          tagName: ${{ github.ref_name }}
+          releaseName: ${{ github.ref_name }}
+          releaseDraft: ${{ inputs.release-draft }}
+          includeUpdaterJson: true
+      - name: Build (Test)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        id: test
+        uses: tauri-apps/tauri-action@v0
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: ${{ inputs.app-dir }}
+          args: ${{ matrix.p.args }}
+      - name: Artefaktpfade
+        if: github.ref == 'refs/heads/dev'
+        id: paths
+        shell: bash
+        env:
+          PATHS: ${{ steps.test.outputs.artifactPaths }}
+        run: |
+          {
+            echo 'list<<EOF'
+            jq -r '.[]' <<< "$PATHS"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+      - name: Artefakt (dev)
+        if: github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ runner.os }}-${{ strategy.job-index }}
+          path: ${{ steps.paths.outputs.list }}
+          retention-days: 14

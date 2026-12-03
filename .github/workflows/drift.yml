@@ -1,0 +1,63 @@
+name: Drift-Wächter (reusable)
+
+# Wöchentlicher Abgleich aller Repos mit dem Standard ihrer Funktionsgruppe.
+# Läuft aus einem PRIVATEN Repo (Aufrufer mit schedule), weil der Bericht auch private Repo-Namen enthält;
+# Logs öffentlicher Repos sind öffentlich. Ergebnis: ein Issue „Drift-Bericht“ im aufrufenden Repo,
+# das bei jedem Lauf aktualisiert und ohne Befunde geschlossen wird.
+#
+# Secret DRIFT_TOKEN: fine-grained Token, nur lesend auf alle Repos des Owners
+# (Metadata, Contents, Actions variables, Secrets: read). Vault: extern/github/drift-read#GITHUB_PAT.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        type: string
+        default: '"ubuntu-latest"'
+      owner:
+        type: string
+        default: axelcypher
+      ref:
+        description: Stand von ci-workflows (profiles.yaml, drift.sh)
+        type: string
+        default: v1
+    secrets:
+      DRIFT_TOKEN:
+        required: true
+
+jobs:
+  drift:
+    name: Drift
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: axelcypher/ci-workflows
+          ref: ${{ inputs.ref }}
+          path: ci-workflows
+      - name: Bericht
+        env:
+          GH_TOKEN: ${{ secrets.DRIFT_TOKEN }}
+          OWNER: ${{ inputs.owner }}
+        run: bash ci-workflows/drift/drift.sh "$OWNER" ci-workflows/bootstrap/profiles.yaml > report.md
+      - name: Issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          count="$(tail -1 report.md | awk '{print $2}')"
+          sed -i '$d' report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state all --search 'in:title "Drift-Bericht"' --json number --jq '.[0].number // empty')"
+          if [ "$count" = 0 ]; then
+            [ -n "$number" ] && gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "Keine Abweichungen mehr ($(date -u +%Y-%m-%d))." 2> /dev/null || true
+            exit 0
+          fi
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --repo "$GITHUB_REPOSITORY" --body-file report.md
+            gh issue reopen "$number" --repo "$GITHUB_REPOSITORY" 2> /dev/null || true
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Drift-Bericht" --body-file report.md
+          fi

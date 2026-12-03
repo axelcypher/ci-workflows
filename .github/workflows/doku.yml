@@ -1,0 +1,61 @@
+name: Doku (reusable)
+
+# Standard der Gruppe Doku und Vault (homelab-docs: GitHub-Repos nach Gruppen).
+#   PR -> Prüfskript validate-vault.mjs aus obsidian-homelab-views; kein Release.
+# Das Skript prüft den ganzen Vault (Verweise zwischen Notizen), gemeldet werden nur Befunde in geänderten Dateien;
+# ein manueller Lauf meldet alles. Letzte Zeile muss „issues 0“ zeigen.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        type: string
+        default: '"ubuntu-latest"'
+      views-ref:
+        description: Branch oder Tag von axelcypher/obsidian-homelab-views
+        type: string
+        default: main
+      node-version:
+        type: string
+        default: '22'
+
+jobs:
+  validate:
+    name: validate-vault
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: vault
+          fetch-depth: 0
+      - uses: actions/checkout@v5
+        with:
+          repository: axelcypher/obsidian-homelab-views
+          ref: ${{ inputs.views-ref }}
+          path: obsidian-homelab-views
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Prüfskript
+        working-directory: vault
+        env:
+          HV_PLUGIN: ../obsidian-homelab-views
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node ../obsidian-homelab-views/scripts/validate-vault.mjs . > ../report.txt 2>&1 || true
+          tail -1 ../report.txt
+          if tail -1 ../report.txt | grep -q 'issues 0$'; then exit 0; fi
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$BASE" ]; then
+            git diff --name-only "$BASE" HEAD > ../changed.txt
+            # ISSUE-Zeilen nennen den Dateipfad; nur die geänderten Dateien zählen.
+            grep '^ISSUE' ../report.txt | grep -F -f ../changed.txt > ../mine.txt || true
+            if [ -s ../mine.txt ]; then
+              cat ../mine.txt; exit 1
+            fi
+            echo "::warning::Befunde nur in nicht geänderten Notizen:"
+            grep '^ISSUE' ../report.txt || true
+            exit 0
+          fi
+          cat ../report.txt; exit 1

@@ -1,0 +1,132 @@
+name: Obsidian-Plugin (reusable)
+
+# Standard der Gruppe Obsidian-Plugins (homelab-docs: GitHub-Repos nach Gruppen).
+#   PR gegen dev/main   -> Lint, Typecheck, Tests, Build, Versions-Check (manifest.json, versions.json, package.json)
+#   Push auf dev        -> Prüfungen, Pre-Release „dev“ (der Revamp Manager bietet Pre-Releases nicht an)
+#   Push auf main       -> nur Prüfungen
+#   Tag auf main        -> Release mit main.js, manifest.json, styles.css
+# Tag-Form: Obsidian erwartet als Release-Tag die Version aus manifest.json. Der Workflow nimmt X.Y.Z und vX.Y.Z an
+# und vergleicht die Version ohne „v“.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        type: string
+        default: '"ubuntu-latest"'
+      node-version:
+        type: string
+        default: '22'
+      check-command:
+        description: Prüfbefehl (Lint, Typecheck, Tests); leer = npm run lint/test, soweit vorhanden
+        type: string
+        default: ''
+      id-pattern:
+        description: Regex für die Plugin-ID in manifest.json; leer = keine Prüfung
+        type: string
+        default: '^axlc-[a-z0-9-]+$'
+
+jobs:
+  checks:
+    name: Prüfungen und Build
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Versionen
+        id: version
+        env:
+          ID_PATTERN: ${{ inputs.id-pattern }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const fail = (m) => { console.error("::error::" + m); process.exit(1); };
+            const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            if (fs.existsSync("package.json")) {
+              const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              if (p.version && p.version !== m.version) fail(`package.json ${p.version} ≠ manifest.json ${m.version}`);
+            }
+            if (fs.existsSync("versions.json")) {
+              const v = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+              if (!(m.version in v)) fail(`versions.json hat keinen Eintrag für ${m.version}`);
+            }
+            const pat = process.env.ID_PATTERN;
+            if (pat && !new RegExp(pat).test(m.id)) fail(`id "${m.id}" passt nicht zu ${pat}`);
+            const ref = process.env.GITHUB_REF || "";
+            if (ref.startsWith("refs/tags/")) {
+              const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+              if (tag !== m.version) fail(`Tag ${process.env.GITHUB_REF_NAME} ≠ manifest.json ${m.version}`);
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${m.version}\n`);
+          '
+      - name: Tag liegt auf main
+        if: startsWith(github.ref, 'refs/tags/')
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag liegt nicht auf main"; exit 1; }
+      - name: Abhängigkeiten
+        run: |
+          if [ -f package-lock.json ]; then npm ci
+          elif [ -f package.json ]; then npm install
+          fi
+      - name: Prüfungen
+        env:
+          CHECK: ${{ inputs.check-command }}
+        run: |
+          if [ -n "$CHECK" ]; then
+            bash -euo pipefail -c "$CHECK"
+          elif [ -f package.json ]; then
+            npm run lint --if-present
+            npm test --if-present
+          fi
+      - name: Build
+        run: if [ -f package.json ]; then npm run build --if-present; fi
+      - name: Release-Dateien
+        run: |
+          if [ -f dist/main.js ]; then src=dist; else src=.; fi
+          mkdir -p release
+          cp "$src/main.js" manifest.json release/
+          [ -f "$src/styles.css" ] && cp "$src/styles.css" release/ || true
+          ls -la release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: release/
+          retention-days: 14
+
+  publish:
+    name: Veröffentlichen
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/'))
+    needs: checks
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.checks.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: plugin
+          path: release
+      - name: Pre-Release dev
+        if: github.ref == 'refs/heads/dev'
+        run: |
+          gh release delete dev --cleanup-tag --yes 2>/dev/null || true
+          gh release create dev release/* --target "$GITHUB_SHA" --prerelease \
+            --title "dev ($VERSION, ${GITHUB_SHA::7})" --notes "Testbuild vom Branch dev, kein Release."
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi

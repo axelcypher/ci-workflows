@@ -1,0 +1,212 @@
+name: Container (reusable)
+
+# Standard der Gruppe Container-Dienste (homelab-docs: GitHub-Repos nach Gruppen).
+#   PR gegen dev/main   -> Prüfungen, Testbuild ohne Push
+#   Push auf dev        -> Prüfungen, Image :dev und :sha-<kurz>
+#   Push auf main       -> nur Prüfungen
+#   Tag vX.Y.Z auf main -> Image :X.Y.Z, :vX.Y.Z, :latest, danach Deploy-PR in gitops-homelab bzw. gitops-gameserver
+# Kein direkter Zugriff auf Hosts: Argo CD oder Komodo rollen den Deploy-PR aus.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner als JSON (z. B. '"ubuntu-latest"' oder '["self-hosted","homelab"]')
+        type: string
+        default: '"ubuntu-latest"'
+      image:
+        description: Image ohne Tag; leer = ghcr.io/<owner>/<repo>
+        type: string
+        default: ''
+      context:
+        type: string
+        default: '.'
+      dockerfile:
+        description: Pfad relativ zum Repo; leer = <context>/Dockerfile
+        type: string
+        default: ''
+      platforms:
+        type: string
+        default: linux/amd64
+      check-command:
+        description: Prüfbefehl des Repos (Lint, Tests), läuft vor dem Build; leer = keiner
+        type: string
+        default: ''
+      deploy-repo:
+        description: GitOps-Repo für den Deploy-PR (axelcypher/gitops-homelab bzw. axelcypher/gitops-gameserver); leer = kein Deploy
+        type: string
+        default: ''
+      deploy-file:
+        description: Datei im GitOps-Repo, die das Image-Tag trägt
+        type: string
+        default: ''
+      deploy-kind:
+        description: yaml (yq-Pfad in deploy-key) oder env (Variable KEY=wert in deploy-key)
+        type: string
+        default: yaml
+      deploy-key:
+        description: yq-Pfad (z. B. .controllers.main.containers.main.image.tag) oder Variablenname (z. B. APP_IMAGE_VERSION)
+        type: string
+        default: ''
+    secrets:
+      DEPLOY_TOKEN:
+        description: Token mit Schreibrecht auf das GitOps-Repo (nur für den Deploy-PR)
+        required: false
+
+jobs:
+  checks:
+    name: Prüfungen
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      dockerfile: ${{ steps.meta.outputs.dockerfile }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Image und Dockerfile
+        id: meta
+        env:
+          IMAGE_IN: ${{ inputs.image }}
+          CONTEXT: ${{ inputs.context }}
+          DOCKERFILE_IN: ${{ inputs.dockerfile }}
+        run: |
+          image="${IMAGE_IN:-ghcr.io/${GITHUB_REPOSITORY,,}}"
+          dockerfile="${DOCKERFILE_IN:-${CONTEXT%/}/Dockerfile}"
+          test -f "$dockerfile" || { echo "::error::Dockerfile fehlt: $dockerfile"; exit 1; }
+          echo "image=${image,,}" >> "$GITHUB_OUTPUT"
+          echo "dockerfile=$dockerfile" >> "$GITHUB_OUTPUT"
+      - name: hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: ${{ steps.meta.outputs.dockerfile }}
+      - name: Prüfbefehl des Repos
+        if: inputs.check-command != ''
+        env:
+          CHECK: ${{ inputs.check-command }}
+        run: bash -euo pipefail -c "$CHECK"
+      - name: Tag liegt auf main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag ${GITHUB_REF_NAME} liegt nicht auf main"; exit 1; }
+
+  test-build:
+    name: Testbuild (ohne Push)
+    if: github.event_name == 'pull_request'
+    needs: checks
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+        if: contains(inputs.platforms, ',')
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ needs.checks.outputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: false
+
+  image:
+    name: Image bauen und pushen
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))
+    needs: checks
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+        if: contains(inputs.platforms, ',')
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: tags
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.checks.outputs.image }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ needs.checks.outputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: ${{ steps.tags.outputs.labels }}
+
+  deploy:
+    name: Deploy-PR im GitOps-Repo
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && inputs.deploy-repo != ''
+    needs: [checks, image]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    env:
+      DEPLOY_REPO: ${{ inputs.deploy-repo }}
+      DEPLOY_FILE: ${{ inputs.deploy-file }}
+      DEPLOY_KIND: ${{ inputs.deploy-kind }}
+      DEPLOY_KEY: ${{ inputs.deploy-key }}
+      TAG: ${{ github.ref_name }}
+      TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+    steps:
+      - name: Eingaben prüfen
+        run: |
+          test -n "$TOKEN" || { echo "::error::Secret DEPLOY_TOKEN fehlt"; exit 1; }
+          test -n "$DEPLOY_FILE" -a -n "$DEPLOY_KEY" || { echo "::error::deploy-file und deploy-key setzen"; exit 1; }
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.deploy-repo }}
+          token: ${{ secrets.DEPLOY_TOKEN }}
+          path: gitops
+      - name: yq bereitstellen
+        if: inputs.deploy-kind == 'yaml'
+        run: |
+          command -v yq >/dev/null && yq --version | grep -q mikefarah && exit 0
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL -o "$RUNNER_TEMP/bin/yq" https://github.com/mikefarah/yq/releases/download/v4.47.1/yq_linux_amd64
+          chmod +x "$RUNNER_TEMP/bin/yq"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Image-Tag setzen und PR öffnen
+        working-directory: gitops
+        run: |
+          app="${GITHUB_REPOSITORY#*/}"
+          branch="deploy/${app}-${TAG}"
+          test -f "$DEPLOY_FILE" || { echo "::error::$DEPLOY_FILE fehlt in $DEPLOY_REPO"; exit 1; }
+          git checkout -b "$branch"
+          case "$DEPLOY_KIND" in
+            yaml) yq -i "${DEPLOY_KEY} = \"${TAG}\"" "$DEPLOY_FILE"
+                  test "$(yq "${DEPLOY_KEY}" "$DEPLOY_FILE")" = "$TAG" ;;
+            env)  grep -q "^${DEPLOY_KEY}=" "$DEPLOY_FILE" || { echo "::error::${DEPLOY_KEY} fehlt in $DEPLOY_FILE"; exit 1; }
+                  sed -i "s|^${DEPLOY_KEY}=.*|${DEPLOY_KEY}=${TAG}|" "$DEPLOY_FILE" ;;
+            *)    echo "::error::deploy-kind muss yaml oder env sein"; exit 1 ;;
+          esac
+          if git diff --quiet; then echo "Tag ${TAG} steht schon in ${DEPLOY_FILE}"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy(${app}): ${TAG}"
+          git push -f origin "$branch"
+          body="Release ${TAG} von ${GITHUB_REPOSITORY}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          code=$(curl -sS -o pr.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${DEPLOY_REPO}/pulls" \
+            -d "$(jq -n --arg t "deploy(${app}): ${TAG}" --arg h "$branch" --arg b "$body" '{title:$t, head:$h, base:"main", body:$b}')")
+          case "$code" in
+            201) echo "PR: $(jq -r .html_url pr.json)" ;;
+            422) echo "PR für ${branch} gibt es schon" ;;
+            *)   cat pr.json; exit 1 ;;
+          esac

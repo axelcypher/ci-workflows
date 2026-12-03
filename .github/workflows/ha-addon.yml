@@ -1,0 +1,203 @@
+name: HA-Add-on (reusable)
+
+# Standard der Gruppe HA-Add-ons (homelab-docs: GitHub-Repos nach Gruppen), Vorbild hassio-miscale-revamp.
+#   PR gegen dev/main   -> addon-linter, hadolint, Prüfungen, Multi-Arch-Testbuild ohne Push
+#   Push auf dev        -> Prüfungen, Image :dev und :sha-<kurz>
+#   Push auf main       -> nur Prüfungen
+#   Tag vX.Y.Z auf main -> Image :X.Y.Z, :vX.Y.Z, :latest; danach version in config.yaml auf main und dev,
+#                          GitHub-Release mit dem Abschnitt aus CHANGELOG.md
+# Home Assistant zieht das Image-Tag aus config.yaml, deshalb wird die Version erst gesetzt, wenn das Image existiert.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: Runner als JSON; öffentliche Add-on-Repos laufen auf GitHub
+        type: string
+        default: '"ubuntu-latest"'
+      addon-dir:
+        description: Ordner des Add-ons (enthält config.yaml, Dockerfile, CHANGELOG.md)
+        type: string
+        required: true
+      image:
+        description: Image ohne Tag; leer = ghcr.io/<owner>/<repo>
+        type: string
+        default: ''
+      platforms:
+        type: string
+        default: linux/amd64,linux/arm64
+      check-command:
+        description: Zusätzliche Prüfungen des Repos (Syntax, shellcheck, Tests); leer = keine
+        type: string
+        default: ''
+
+jobs:
+  checks:
+    name: Prüfungen
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      image: ${{ steps.version.outputs.image }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Add-on-Linter
+        uses: frenck/action-addon-linter@v2
+        with:
+          path: ./${{ inputs.addon-dir }}
+      - name: hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: ${{ inputs.addon-dir }}/Dockerfile
+      - name: Version und Image
+        id: version
+        env:
+          IMAGE_IN: ${{ inputs.image }}
+          CONFIG: ${{ inputs.addon-dir }}/config.yaml
+        run: |
+          image="${IMAGE_IN:-ghcr.io/${GITHUB_REPOSITORY}}"
+          image="${image,,}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="$(yq -r '.version' "$CONFIG")"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+      - name: repository.json und config.yaml zeigen auf dieses Repo
+        env:
+          CONFIG: ${{ inputs.addon-dir }}/config.yaml
+          IMAGE: ${{ steps.version.outputs.image }}
+        run: |
+          repo_url="https://github.com/${GITHUB_REPOSITORY}"
+          if [ -f repository.json ]; then
+            test "$(jq -r '.url' repository.json)" = "$repo_url" || { echo "::error::repository.json url ist nicht $repo_url"; exit 1; }
+          fi
+          cfg_image="$(yq -r '.image // ""' "$CONFIG")"
+          if [ -n "$cfg_image" ]; then
+            test "${cfg_image,,}" = "$IMAGE" || { echo "::error::image in config.yaml ist nicht $IMAGE"; exit 1; }
+          fi
+      - name: Tag liegt auf main
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::Tag ${GITHUB_REF_NAME} liegt nicht auf main"
+            exit 1
+          }
+      - name: Prüfungen des Repos
+        if: inputs.check-command != ''
+        env:
+          CHECK: ${{ inputs.check-command }}
+        run: bash -euo pipefail -c "$CHECK"
+
+  test-build:
+    name: Testbuild (ohne Push)
+    if: github.event_name == 'pull_request'
+    needs: checks
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./${{ inputs.addon-dir }}
+          platforms: ${{ inputs.platforms }}
+          push: false
+          build-args: BUILD_VERSION=${{ needs.checks.outputs.version }}
+
+  image:
+    name: Image bauen und pushen
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))
+    needs: checks
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image-Tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.checks.outputs.image }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./${{ inputs.addon-dir }}
+          platforms: ${{ inputs.platforms }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: BUILD_VERSION=${{ needs.checks.outputs.version }}
+
+  release:
+    name: Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [checks, image]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.checks.outputs.version }}
+      IMAGE: ${{ needs.checks.outputs.image }}
+      CONFIG: ${{ inputs.addon-dir }}/config.yaml
+      CHANGELOG: ${{ inputs.addon-dir }}/CHANGELOG.md
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # Pushes mit GITHUB_TOKEN starten keine neuen Runs.
+      - name: version in config.yaml auf main und dev
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for branch in main dev; do
+            git ls-remote --exit-code --heads origin "$branch" > /dev/null || continue
+            git checkout -B "$branch" "origin/$branch"
+            if [ "$(yq -r '.version' "$CONFIG")" = "$VERSION" ]; then
+              echo "$branch: version schon $VERSION"
+              continue
+            fi
+            sed -i "s/^version: .*/version: \"${VERSION}\"/" "$CONFIG"
+            test "$(yq -r '.version' "$CONFIG")" = "$VERSION"
+            git commit -am "Release v${VERSION}: version ${VERSION} in config.yaml"
+            git push origin "$branch"
+          done
+      - name: GitHub-Release
+        run: |
+          git checkout "$GITHUB_REF_NAME"
+          notes=""
+          if [ -f "$CHANGELOG" ]; then
+            awk -v v="$VERSION" '
+              index($0, "## [" v "]") == 1 {on=1; next}
+              on && /^## / {exit}
+              on {print}
+            ' "$CHANGELOG" > notes.md
+            [ -s notes.md ] && notes=notes.md
+          fi
+          if [ -n "$notes" ]; then
+            printf '\nImage: `%s:%s`\n' "$IMAGE" "$VERSION" >> notes.md
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi
