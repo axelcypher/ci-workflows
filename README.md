@@ -57,7 +57,7 @@ Secrets lassen sich nicht in einem Template ablegen: GitHub kopiert beim Erzeuge
 
 ## Drift-Wächter
 
-`drift.yml` ruft `drift/drift.sh` auf und prüft wöchentlich jedes aktive Repo: ein `typ-` und ein `thema-`Topic, Branch `dev`, Aufruf des Gruppen-Workflows mit `concurrency`, keine eigenen Runner in öffentlichen Repos, Secrets der Gruppe vorhanden und keine alten Secret-Namen. Der Bericht landet als Issue „Drift-Bericht“ im aufrufenden privaten Repo; ohne Befunde wird das Issue geschlossen.
+`drift.yml` ruft `drift/drift.sh` auf und prüft wöchentlich jedes aktive Repo: ein `typ-` und ein `thema-`Topic, Branch `dev`, Aufruf des Gruppen-Workflows mit `concurrency`, keine eigenen Runner in öffentlichen Repos, Secrets der Gruppe vorhanden und keine alten Secret-Namen. Der Bericht landet als Issue „Drift-Bericht“ im aufrufenden privaten Repo (ci-drift); ohne Befunde wird das Issue geschlossen. Lese-Token: `DRIFT_TOKEN` aus Vault `extern/github/alle-read` (Schlüssel `TOKEN`).
 
 ## Designschema
 
