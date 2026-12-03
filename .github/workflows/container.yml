@@ -37,6 +37,10 @@ on:
         description: Neue Version auf main (Merge dev -> main) ist ein Release, ohne dass jemand einen Tag setzt
         type: boolean
         default: false
+      create-release:
+        description: Release-Job legt Tag und GitHub-Release an; bei mehreren Images im Repo nur ein Aufruf true
+        type: boolean
+        default: true
       version-command:
         description: Gibt die Version aus (ohne v); leer = version aus package.json, sonst Datei VERSION
         type: string
@@ -268,7 +272,7 @@ jobs:
 
   release:
     name: Tag und GitHub-Release
-    if: needs.checks.outputs.release == 'true' && !startsWith(github.ref, 'refs/tags/')
+    if: needs.checks.outputs.release == 'true' && inputs.create-release && !startsWith(github.ref, 'refs/tags/')
     needs: [checks, image]
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
