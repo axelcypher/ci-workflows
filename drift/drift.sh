@@ -5,12 +5,12 @@
 #   drift.sh <owner> [profiles.yaml]
 #
 # Geprüft wird nur, was sich über die API lesen lässt; Secret-Werte werden nie gelesen, nur ihre Namen.
-#   - genau ein typ- und ein thema-Topic, typ bekannt
+#   - mindestens ein typ-Topic (jedes bekannt, je Gruppe geprüft) und genau ein thema-Topic
 #   - Branch dev vorhanden (wo die Gruppe ihn verlangt)
 #   - Workflow, der ci-workflows/<gruppe>.yml@v1 aufruft (wo die Gruppe einen hat), mit concurrency
 #   - öffentliche Repos: keine Variable RUNNER_PROFIL und kein self-hosted in den Workflows
 #   - Secrets der Gruppe vorhanden (Namen) und keine alten Namen aus der Abweichungsliste
-# Archivierte Repos und Forks ohne typ-Topic werden übersprungen. Exit 0 auch bei Befunden; die Zahl steht am Ende.
+# Archivierte Repos werden übersprungen. Exit 0 auch bei Befunden; die Zahl steht am Ende.
 
 set -euo pipefail
 owner="${1:?owner fehlt}"
@@ -22,8 +22,45 @@ total=0
 report=""
 add() { report+="$1"$'\n'; }
 
-mapfile -t repos < <(gh api "users/$owner/repos?per_page=100&type=owner" --paginate \
-  --jq '.[] | select(.archived | not) | [.name, .visibility, (.topics | join(","))] | @tsv')
+# Mit App-Token liefert nur installation/repositories auch private Repos (users/<owner>/repos zeigt einem
+# Installations-Token nur öffentliche); mit einem PAT (DRIFT_TOKEN) bleibt users/<owner>/repos.
+jq_row='select(.archived | not) | [.name, .visibility, (.topics | join(","))] | @tsv'
+if gh api 'installation/repositories?per_page=1' --silent 2> /dev/null; then
+  mapfile -t repos < <(gh api 'installation/repositories?per_page=100' --paginate \
+    --jq ".repositories[] | select(.owner.login == \"$owner\") | $jq_row")
+else
+  mapfile -t repos < <(gh api "users/$owner/repos?per_page=100&type=owner" --paginate --jq ".[] | $jq_row")
+fi
+
+# Prüft ein Repo gegen eine Gruppe; ein Repo, das mehreres baut, hat mehrere typ-Topics und wird gegen jede geprüft.
+check_group() {
+  local group="$1" b wf files f body callers="" no_concurrency="" secrets s
+  prof() { yq -r "(.groups.\"$group\".$1 // .defaults.$1) | $2" "$profiles"; }
+  for b in $(prof branches '.[]'); do
+    grep -qx "$b" <<< "$branches_seen" && continue
+    branches_seen+="$b"$'\n'
+    gh api "repos/$repo/branches/$b" --silent 2> /dev/null || findings+=("Branch $b fehlt")
+  done
+
+  wf="$(prof workflow '.')"
+  [ -n "$wf" ] || return 0
+  files="$(gh api "repos/$repo/contents/.github/workflows" --jq '.[].path' 2> /dev/null || true)"
+  for f in $files; do
+    body="$(gh api "repos/$repo/contents/$f" -H 'Accept: application/vnd.github.raw' 2> /dev/null || true)"
+    if grep -q "axelcypher/ci-workflows/.github/workflows/$wf@" <<< "$body"; then
+      callers+="$f "
+      grep -q '^concurrency:' <<< "$body" || no_concurrency+="$f "
+    fi
+  done
+  [ -n "$callers" ] || findings+=("kein Workflow ruft ci-workflows/$wf auf")
+  [ -z "$no_concurrency" ] || findings+=("ohne concurrency: $no_concurrency")
+
+  secrets="$(gh api "repos/$repo/actions/secrets" --jq '.secrets[].name' 2> /dev/null || echo '?')"
+  [ "$secrets" != '?' ] || return 0
+  for s in $(prof secrets 'keys | .[]'); do
+    grep -qx "$s" <<< "$secrets" || findings+=("Secret $s fehlt")
+  done
+}
 
 for line in "${repos[@]}"; do
   IFS=$'\t' read -r name visibility topics <<< "$line"
@@ -31,47 +68,31 @@ for line in "${repos[@]}"; do
   [ "$name" = ci-workflows ] && continue
   typ="$(tr ',' '\n' <<< "$topics" | grep '^typ-' || true)"
   thema="$(tr ',' '\n' <<< "$topics" | grep '^thema-' || true)"
-  findings=() self_hosted=0
+  findings=() self_hosted=0 groups="" branches_seen=""
 
-  [ "$(grep -c . <<< "$typ")" = 1 ] || findings+=("typ-Topic: $(paste -sd, <<< "${typ:-fehlt}") (genau eins erwartet)")
+  [ -n "$typ" ] || findings+=("typ-Topic fehlt")
   [ "$(grep -c . <<< "$thema")" = 1 ] || findings+=("thema-Topic: $(paste -sd, <<< "${thema:-fehlt}") (genau eins erwartet)")
 
-  group=""
-  if [ -n "$typ" ] && [ "$(grep -c . <<< "$typ")" = 1 ]; then
-    group="$(yq -r ".groups | to_entries[] | select(.value.typ == \"$typ\") | .key" "$profiles")"
-    [ -n "$group" ] || findings+=("typ-Topic $typ unbekannt")
-  fi
+  for t in $typ; do
+    group="$(yq -r ".groups | to_entries[] | select(.value.typ == \"$t\") | .key" "$profiles")"
+    if [ -z "$group" ]; then
+      findings+=("typ-Topic $t unbekannt")
+      continue
+    fi
+    groups+="${groups:+,}$group"
+    check_group "$group"
+  done
 
-  if [ -n "$group" ]; then
-    prof() { yq -r "(.groups.\"$group\".$1 // .defaults.$1) | $2" "$profiles"; }
-    for b in $(prof branches '.[]'); do
-      gh api "repos/$repo/branches/$b" --silent 2> /dev/null || findings+=("Branch $b fehlt")
-    done
-
-    wf="$(prof workflow '.')"
+  if [ -n "$groups" ]; then
+    # Eigene Runner nur über den Standard-Ausdruck der Templates (github.event.repository.private && …).
     files="$(gh api "repos/$repo/contents/.github/workflows" --jq '.[].path' 2> /dev/null || true)"
-    callers="" no_concurrency=""
     for f in $files; do
       body="$(gh api "repos/$repo/contents/$f" -H 'Accept: application/vnd.github.raw' 2> /dev/null || true)"
-      if [ -n "$wf" ] && grep -q "axelcypher/ci-workflows/.github/workflows/$wf@" <<< "$body"; then
-        callers+="$f "
-        grep -q '^concurrency:' <<< "$body" || no_concurrency+="$f "
-      fi
-      # Der Standard-Ausdruck der Templates wählt eigene Runner nur für private Repos
-      # (github.event.repository.private && …); solche Zeilen zählen nicht.
       grep -E 'self-hosted|helen-linux|RUNNER_PROFIL|CI_RUNNER' <<< "$body" \
         | grep -v 'github.event.repository.private &&' | grep -q . && self_hosted=1
     done
-    if [ -n "$wf" ]; then
-      [ -n "$callers" ] || findings+=("kein Workflow ruft ci-workflows/$wf auf")
-      [ -z "$no_concurrency" ] || findings+=("ohne concurrency: $no_concurrency")
-    fi
-
     secrets="$(gh api "repos/$repo/actions/secrets" --jq '.secrets[].name' 2> /dev/null || echo '?')"
     if [ "$secrets" != '?' ]; then
-      for s in $(prof secrets 'keys | .[]'); do
-        grep -qx "$s" <<< "$secrets" || findings+=("Secret $s fehlt")
-      done
       for s in $legacy_names; do
         grep -qx "$s" <<< "$secrets" && findings+=("alter Secret-Name $s")
       done
@@ -85,7 +106,7 @@ for line in "${repos[@]}"; do
 
   if [ ${#findings[@]} -gt 0 ]; then
     total=$((total + ${#findings[@]}))
-    add "### $name (${group:-ohne Gruppe}, $visibility)"
+    add "### $name (${groups:-ohne Gruppe}, $visibility)"
     for f in "${findings[@]}"; do add "- $f"; done
     add ""
   fi
