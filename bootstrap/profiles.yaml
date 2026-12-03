@@ -30,8 +30,8 @@ groups:
     variables: {}
 
   tauri:
-    # Vault-Pfade für Tauri- und Android-Keys sind noch nicht festgelegt (Vorschlag, nach Vault KV-Struktur
-    # abstimmen); solange nichts im Vault liegt, überspringt bootstrap.sh die Secrets mit Warnung.
+    # Vault-Pfade festgelegt 03.12. (Tauri wie Latinum unter windows/<app>/, Android unter server/<app>/android);
+    # solange nichts im Vault liegt, überspringt bootstrap.sh die Secrets mit Warnung. close-by: --app closeby.
     typ: typ-tauri
     workflow: tauri.yml
     secrets:
