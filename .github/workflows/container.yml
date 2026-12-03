@@ -374,7 +374,14 @@ jobs:
           while read -r file kind key; do
             test -f "$file" || { echo "::error::$file fehlt in $DEPLOY_REPO"; exit 1; }
             case "$kind" in
-              yaml) yq -i "${key} = \"${TAG}\"" "$file"
+              yaml) # Zeile gezielt ersetzen statt yq -i: yq entfernt Leerzeilen in der ganzen Datei.
+                    old="$(yq "${key}" "$file")"
+                    leaf="$(yq "${key} | key" "$file")"
+                    { [ -n "$old" ] && [ "$old" != null ]; } || { echo "::error::${key} fehlt in $file"; exit 1; }
+                    old_re="$(printf '%s' "$old" | sed 's/[][\\.^$*+?(){}|/]/\\&/g')"
+                    mapfile -t hits < <(grep -nE "^[[:space:]-]*${leaf}:[[:space:]]*[\"']?${old_re}[\"']?([[:space:]]|$)" "$file" | cut -d: -f1)
+                    [ "${#hits[@]}" = 1 ] || { echo "::error::${key} = ${old} in $file nicht eindeutig (${#hits[@]} Treffer)"; exit 1; }
+                    sed -E -i "${hits[0]}s/^([^:]*:[[:space:]]*)(\"[^\"]*\"|'[^']*'|[^[:space:]#]*)(.*)$/\\1${TAG}\\3/" "$file"
                     test "$(yq "${key}" "$file")" = "$TAG" ;;
               env)  grep -q "^${key}=" "$file" || { echo "::error::${key} fehlt in $file"; exit 1; }
                     sed -i "s|^${key}=.*|${key}=${TAG}|" "$file" ;;
