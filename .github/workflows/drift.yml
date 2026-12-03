@@ -5,8 +5,8 @@ name: Drift-Wächter (reusable)
 # Logs öffentlicher Repos sind öffentlich. Ergebnis: ein Issue „Drift-Bericht“ im aufrufenden Repo,
 # das bei jedem Lauf aktualisiert und ohne Befunde geschlossen wird.
 #
-# Secret DRIFT_TOKEN: fine-grained Token, nur lesend auf alle Repos des Owners
-# (Metadata, Contents, Actions variables, Secrets: read). Vault: extern/github/drift-read#GITHUB_PAT.
+# Secret DRIFT_TOKEN: fine-grained Token, Repository access „All repositories“, nur lesend:
+# Contents, Metadata, Variables, Secrets jeweils Read-only. Vault: extern/github/alle-read#TOKEN.
 
 on:
   workflow_call:

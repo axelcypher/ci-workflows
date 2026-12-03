@@ -1,7 +1,9 @@
 # Profile je Funktionsgruppe für bootstrap.sh und den Drift-Wächter.
 # Quelle der Regeln: homelab-docs/docs/apps/GitHub-Repos nach Gruppen.md
 #
-# secrets: Name im Repo -> Ort im Vault (Mount apps). {app} wird durch den App-Namen ersetzt
+# secrets: Name im Repo -> Ort im Vault (Mount apps). GitHub-Tokens nach dem Schema extern/github/<bereich>-<recht>,
+#          Schlüssel TOKEN (homelab-docs/_backlog/2026-12-03-github-tokens-bestand).
+#          {app} wird durch den App-Namen ersetzt
 #          (Standard: Repo-Name; überschreibbar mit --app). Fehlt ein Wert im Vault, wird das Secret
 #          mit Warnung übersprungen. Werte werden nie ausgegeben, sie gehen per Pipe an `gh secret set`.
 # variables: Name -> fester Wert oder vault:<pfad>#<schlüssel> (öffentliche Werte, z. B. Updater-Pubkey).
@@ -17,7 +19,7 @@ groups:
     typ: typ-container
     workflow: container.yml
     secrets:
-      DEPLOY_TOKEN: extern/github/gitops-homelab-rw#GITHUB_PAT
+      DEPLOY_TOKEN: extern/github/gitops-homelab-write#TOKEN   # gitops-gameserver: extern/github/gitops-gameserver-write#TOKEN
     variables: {}
 
   ha-addon:
