@@ -4,7 +4,7 @@ name: HA-Add-on (reusable)
 #   PR gegen dev/main   -> addon-linter, hadolint, Prüfungen, Multi-Arch-Testbuild ohne Push
 #   Push auf dev        -> Prüfungen, Image :dev und :sha-<kurz>
 #   Push auf main       -> nur Prüfungen
-#   Tag vX.Y.Z auf main -> Image :X.Y.Z, :vX.Y.Z, :latest; danach version in config.yaml auf main und dev,
+#   Tag vX.Y.Z auf main -> Image :X.Y.Z, :vX.Y.Z, :latest; danach PRs mit version in config.yaml für main und dev,
 #                          GitHub-Release mit dem Abschnitt aus CHANGELOG.md
 # Home Assistant zieht das Image-Tag aus config.yaml, deshalb wird die Version erst gesetzt, wenn das Image existiert.
 
@@ -163,6 +163,7 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: write
+      pull-requests: write # Aufrufer brauchen ebenfalls pull-requests: write
     env:
       VERSION: ${{ needs.checks.outputs.version }}
       IMAGE: ${{ needs.checks.outputs.image }}
@@ -173,8 +174,9 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      # Pushes mit GITHUB_TOKEN starten keine neuen Runs.
-      - name: version in config.yaml auf main und dev
+      # main und dev sind geschützt (Änderungen nur per PR): die Version kommt per PR je Branch.
+      # Pushes und PRs mit GITHUB_TOKEN starten keine neuen Runs.
+      - name: version in config.yaml per PR auf main und dev
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -185,10 +187,23 @@ jobs:
               echo "$branch: version schon $VERSION"
               continue
             fi
+            head="release/v${VERSION}-${branch}"
+            git checkout -B "$head"
             sed -i "s/^version: .*/version: \"${VERSION}\"/" "$CONFIG"
             test "$(yq -r '.version' "$CONFIG")" = "$VERSION"
             git commit -am "Release v${VERSION}: version ${VERSION} in config.yaml"
-            git push origin "$branch"
+            git push -f origin "$head"
+            code=$(curl -sS -o pr.json -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls" \
+              -d "$(jq -n --arg t "Release v${VERSION}: version in config.yaml (${branch})" --arg h "$head" --arg b "$branch" \
+                    --arg body "Image ${IMAGE}:${VERSION} ist gebaut. Nach dem Merge zieht Home Assistant die neue Version." \
+                    '{title:$t, head:$h, base:$b, body:$body}')")
+            case "$code" in
+              201) echo "$branch: PR $(jq -r .html_url pr.json)" ;;
+              422) echo "$branch: PR gibt es schon" ;;
+              *)   cat pr.json; exit 1 ;;
+            esac
           done
       - name: GitHub-Release
         run: |
