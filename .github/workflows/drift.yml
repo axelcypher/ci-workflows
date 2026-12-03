@@ -5,8 +5,9 @@ name: Drift-Wächter (reusable)
 # Logs öffentlicher Repos sind öffentlich. Ergebnis: ein Issue „Drift-Bericht“ im aufrufenden Repo,
 # das bei jedem Lauf aktualisiert und ohne Befunde geschlossen wird.
 #
-# Secret DRIFT_TOKEN: fine-grained Token, Repository access „All repositories“, nur lesend:
-# Contents, Metadata, Variables, Secrets jeweils Read-only. Vault: extern/github/alle-read#TOKEN.
+# Lesezugriff über eine eigene kleine GitHub App (Secrets DRIFT_APP_ID, DRIFT_APP_PRIVATE_KEY; Rechte nur lesend:
+# Contents, Variables, Secrets, Administration jeweils Read-only, installiert auf allen Repos), Token je Lauf mit
+# actions/create-github-app-token. Kein PAT (Tobias 03.12.: alles über Vault bzw. GitHub Apps). DRIFT_TOKEN nur als Übergang.
 
 on:
   workflow_call:
@@ -22,8 +23,12 @@ on:
         type: string
         default: v1
     secrets:
+      DRIFT_APP_ID:
+        required: false
+      DRIFT_APP_PRIVATE_KEY:
+        required: false
       DRIFT_TOKEN:
-        required: true
+        required: false
 
 jobs:
   drift:
@@ -32,15 +37,25 @@ jobs:
     permissions:
       contents: read
       issues: write
+    env:
+      HAS_APP: ${{ secrets.DRIFT_APP_ID != '' && secrets.DRIFT_APP_PRIVATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v5
         with:
           repository: axelcypher/ci-workflows
           ref: ${{ inputs.ref }}
           path: ci-workflows
+      - name: Token der Drift-App
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.DRIFT_APP_ID }}
+          private-key: ${{ secrets.DRIFT_APP_PRIVATE_KEY }}
+          owner: ${{ inputs.owner }}
       - name: Bericht
         env:
-          GH_TOKEN: ${{ secrets.DRIFT_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.DRIFT_TOKEN }}
           OWNER: ${{ inputs.owner }}
         run: bash ci-workflows/drift/drift.sh "$OWNER" ci-workflows/bootstrap/profiles.yaml > report.md
       - name: Issue
