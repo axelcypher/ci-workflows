@@ -18,7 +18,7 @@ on:
         type: string
         default: '22'
       check-command:
-        description: Prüfbefehl (Lint, Typecheck, Tests); leer = npm run lint/test, soweit vorhanden
+        description: Prüfbefehl (Lint, Typecheck, Tests); leer = lint und test über npm bzw. pnpm, soweit vorhanden
         type: string
         default: ''
       id-pattern:
@@ -71,9 +71,13 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag liegt nicht auf main"; exit 1; }
       - name: Abhängigkeiten
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
         run: |
-          if [ -f package-lock.json ]; then npm ci
-          elif [ -f package.json ]; then npm install
+          # pnpm, wenn pnpm-lock.yaml im Repo liegt, sonst npm
+          if [ -f pnpm-lock.yaml ]; then corepack enable && pnpm install --frozen-lockfile && echo "PM=pnpm" >> "$GITHUB_ENV"
+          elif [ -f package-lock.json ]; then npm ci && echo "PM=npm" >> "$GITHUB_ENV"
+          elif [ -f package.json ]; then npm install && echo "PM=npm" >> "$GITHUB_ENV"
           fi
       - name: Prüfungen
         env:
@@ -82,11 +86,11 @@ jobs:
           if [ -n "$CHECK" ]; then
             bash -euo pipefail -c "$CHECK"
           elif [ -f package.json ]; then
-            npm run lint --if-present
-            npm test --if-present
+            "$PM" run --if-present lint
+            "$PM" run --if-present test
           fi
       - name: Build
-        run: if [ -f package.json ]; then npm run build --if-present; fi
+        run: if [ -f package.json ]; then "$PM" run --if-present build; fi
       - name: Release-Dateien
         run: |
           if [ -f dist/main.js ]; then src=dist; else src=.; fi
