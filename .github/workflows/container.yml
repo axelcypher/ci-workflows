@@ -10,6 +10,7 @@ name: Container (reusable)
 # Kein direkter Zugriff auf Hosts: Argo CD oder Komodo rollen den Deploy-PR aus.
 # Prüfbefehl mit node-/python-/go-version, Smoke-Test des Images mit smoke-command (Variable IMAGE),
 # mehrere Deploy-Ziele (z. B. k3s und Docker) mit deploy-targets.
+# Build-Argument VERSION: X.Y.Z beim Release, sonst dev-<sha> (für Dockerfiles mit ARG VERSION).
 # Der Aufrufer gibt contents: write und packages: write (Release-Job), auch ohne release-on-main.
 
 on:
@@ -101,6 +102,7 @@ jobs:
       dockerfile: ${{ steps.meta.outputs.dockerfile }}
       release: ${{ steps.release.outputs.release }}
       tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -142,6 +144,7 @@ jobs:
           fi
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "Release: $release ${tag}"
       - name: hadolint
         uses: hadolint/hadolint-action@v3.1.0
@@ -269,6 +272,7 @@ jobs:
           push: true
           tags: ${{ steps.tags.outputs.tags }}
           labels: ${{ steps.tags.outputs.labels }}
+          build-args: VERSION=${{ needs.checks.outputs.release == 'true' && needs.checks.outputs.version || format('dev-{0}', github.sha) }}
 
   release:
     name: Tag und GitHub-Release
