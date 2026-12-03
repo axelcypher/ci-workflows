@@ -83,7 +83,7 @@ jobs:
           for t in tools/tests/*_test.lua; do echo "::group::$t"; lua "$t"; echo "::endgroup::"; done
       - name: Tag liegt auf main
         if: startsWith(github.ref, 'refs/tags/')
-        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag liegt nicht auf main"; exit 1; }
+        run: git merge-base --is-ancestor "$GITHUB_SHA" "origin/${{ github.event.repository.default_branch }}" || { echo "::error::Tag liegt nicht auf main"; exit 1; }
       - name: Prüfungen des Repos
         if: inputs.check-command != ''
         env:
