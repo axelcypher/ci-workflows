@@ -87,8 +87,14 @@ on:
         type: string
         default: ''
     secrets:
+      DEPLOY_APP_ID:
+        description: GitHub App axelcypher-homelab-deploy (Contents und Pull requests Read and write, nur auf dem GitOps-Repo); Original in Vault extern/github/deploy-app#APP_ID
+        required: false
+      DEPLOY_APP_PRIVATE_KEY:
+        description: Private Key dieser App; Vault extern/github/deploy-app#PRIVATE_KEY
+        required: false
       DEPLOY_TOKEN:
-        description: Token mit Schreibrecht auf das GitOps-Repo (nur für den Deploy-PR)
+        description: Übergang, falls die App fehlt; Token mit Contents und Pull requests Read and write auf dem GitOps-Repo
         required: false
 
 jobs:
@@ -302,11 +308,14 @@ jobs:
       DEPLOY_KEY: ${{ inputs.deploy-key }}
       DEPLOY_TARGETS: ${{ inputs.deploy-targets }}
       TAG: ${{ needs.checks.outputs.tag }}
-      TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+      HAS_APP: ${{ secrets.DEPLOY_APP_ID != '' && secrets.DEPLOY_APP_PRIVATE_KEY != '' }}
+      HAS_TOKEN: ${{ secrets.DEPLOY_TOKEN != '' }}
     steps:
       - name: Eingaben prüfen
         run: |
-          test -n "$TOKEN" || { echo "::error::Secret DEPLOY_TOKEN fehlt"; exit 1; }
+          [ "$HAS_APP" = true ] || [ "$HAS_TOKEN" = true ] || { echo "::error::Secrets DEPLOY_APP_ID und DEPLOY_APP_PRIVATE_KEY fehlen (Bootstrap)"; exit 1; }
+          echo "DEPLOY_OWNER=${DEPLOY_REPO%%/*}" >> "$GITHUB_ENV"
+          echo "DEPLOY_NAME=${DEPLOY_REPO#*/}" >> "$GITHUB_ENV"
           {
             [ -n "$DEPLOY_FILE" ] && echo "$DEPLOY_FILE ${DEPLOY_KIND:-yaml} $DEPLOY_KEY"
             printf '%s\n' "$DEPLOY_TARGETS"
@@ -317,10 +326,28 @@ jobs:
             case "$kind" in yaml|env) ;; *) echo "::error::$file: Art muss yaml oder env sein, nicht $kind"; exit 1 ;; esac
           done < "$RUNNER_TEMP/targets"
           grep -q ' yaml ' "$RUNNER_TEMP/targets" && echo "NEED_YQ=true" >> "$GITHUB_ENV" || true
+      # Kurzlebiger Token der Deploy-App, nur für das GitOps-Repo (1 Stunde gültig)
+      - name: Token der Deploy-App
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.DEPLOY_APP_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          owner: ${{ env.DEPLOY_OWNER }}
+          repositories: ${{ env.DEPLOY_NAME }}
+      - name: Token wählen
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          FALLBACK: ${{ secrets.DEPLOY_TOKEN }}
+        run: |
+          token="${APP_TOKEN:-$FALLBACK}"
+          echo "::add-mask::$token"
+          echo "TOKEN=$token" >> "$GITHUB_ENV"
       - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.deploy-repo }}
-          token: ${{ secrets.DEPLOY_TOKEN }}
+          token: ${{ env.TOKEN }}
           path: gitops
       - name: yq bereitstellen
         if: env.NEED_YQ == 'true'

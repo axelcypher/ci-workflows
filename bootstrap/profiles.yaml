@@ -19,7 +19,8 @@ groups:
     typ: typ-container
     workflow: container.yml
     secrets:
-      DEPLOY_TOKEN: extern/github/gitops-homelab-write#TOKEN   # gitops-gameserver: extern/github/gitops-gameserver-write#TOKEN
+      DEPLOY_APP_ID: extern/github/deploy-app#APP_ID             # App axelcypher-homelab-deploy (Token-Plan 03.12.)
+      DEPLOY_APP_PRIVATE_KEY: extern/github/deploy-app#PRIVATE_KEY
     variables: {}
 
   ha-addon:
