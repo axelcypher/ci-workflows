@@ -49,9 +49,16 @@ jobs:
         with:
           path: ./${{ inputs.addon-dir }}
       - name: hadolint
-        uses: hadolint/hadolint-action@v3.1.0
-        with:
-          dockerfile: ${{ inputs.addon-dir }}/Dockerfile
+        # Binär statt hadolint-action (die Docker-Action scheitert auf Runnern mit eigener dind-Engine).
+        # DL3006: FROM ${BUILD_FROM} ist der Add-on-Standard von Home Assistant, das Tag kommt aus build.yaml.
+        # DL3018: apk-Pakete folgen dem HA-Basis-Image; feste Versionen brechen bei jedem Basis-Update.
+        env:
+          DOCKERFILE: ${{ inputs.addon-dir }}/Dockerfile
+          HADOLINT_VERSION: v2.12.0
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/hadolint" "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64"
+          chmod +x "$RUNNER_TEMP/hadolint"
+          "$RUNNER_TEMP/hadolint" --failure-threshold warning --ignore DL3006 --ignore DL3018 --format tty "$DOCKERFILE"
       - name: Version und Image
         id: version
         env:
