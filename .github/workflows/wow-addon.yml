@@ -22,6 +22,10 @@ on:
         description: Zusätzlicher Prüfbefehl; leer = keiner
         type: string
         default: ''
+      version-exempt:
+        description: TOC-Dateien (Leerzeichen-getrennt), deren ## Version nicht zum Tag passen muss, z. B. ein Daten-Addon mit eigener Datenversion
+        type: string
+        default: ''
       packager-args:
         description: Zusätzliche Argumente für den BigWigs-Packager (z. B. -g classic, -m .pkgmeta-forever)
         type: string
@@ -44,6 +48,8 @@ jobs:
           # Die WoW-Globals stehen in der .luacheckrc des Repos (aus dem Template).
           luacheck . --exclude-files 'Libs/**' '.release/**'
       - name: TOC-Check
+        env:
+          EXEMPT: ${{ inputs.version-exempt }}
         run: |
           shopt -s globstar nullglob
           tocs=(**/*.toc)
@@ -55,7 +61,7 @@ jobs:
             grep -Eq '^## Interface: *[0-9]' "$toc" || { echo "::error file=$toc::## Interface fehlt"; exit 1; }
             v="$(sed -n 's/^## Version: *//p' "$toc" | tr -d '\r')"
             [ -n "$v" ] || { echo "::error file=$toc::## Version fehlt"; exit 1; }
-            if [ -n "$tag" ] && [ "$v" != "@project-version@" ] && [ "$v" != "$tag" ]; then
+            if [ -n "$tag" ] && [ "$v" != "@project-version@" ] && [ "$v" != "$tag" ] && [[ " $EXEMPT " != *" $toc "* ]]; then
               echo "::error file=$toc::## Version $v passt nicht zum Tag $GITHUB_REF_NAME"; exit 1
             fi
           done
@@ -66,6 +72,15 @@ jobs:
         run: |
           bash -euo pipefail -c "$GEN"
           git diff --exit-code || { echo "::error::Generator hat Dateien geändert, bitte lokal laufen lassen und committen"; exit 1; }
+      - name: Lua 5.1 für Offline-Tests
+        if: hashFiles('tools/tests/*_test.lua') != ''
+        uses: leafo/gh-actions-lua@v11
+        with:
+          luaVersion: '5.1.5'
+      - name: Offline-Tests (tools/tests/*_test.lua)
+        if: hashFiles('tools/tests/*_test.lua') != ''
+        run: |
+          for t in tools/tests/*_test.lua; do echo "::group::$t"; lua "$t"; echo "::endgroup::"; done
       - name: Tag liegt auf main
         if: startsWith(github.ref, 'refs/tags/')
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tag liegt nicht auf main"; exit 1; }
