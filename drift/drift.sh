@@ -31,10 +31,10 @@ for line in "${repos[@]}"; do
   [ "$name" = ci-workflows ] && continue
   typ="$(tr ',' '\n' <<< "$topics" | grep '^typ-' || true)"
   thema="$(tr ',' '\n' <<< "$topics" | grep '^thema-' || true)"
-  findings=()
+  findings=() self_hosted=0
 
-  [ "$(grep -c . <<< "$typ")" = 1 ] || findings+=("typ-Topic: ${typ:-fehlt} (genau eins erwartet)")
-  [ "$(grep -c . <<< "$thema")" = 1 ] || findings+=("thema-Topic: ${thema:-fehlt} (genau eins erwartet)")
+  [ "$(grep -c . <<< "$typ")" = 1 ] || findings+=("typ-Topic: $(paste -sd, <<< "${typ:-fehlt}") (genau eins erwartet)")
+  [ "$(grep -c . <<< "$thema")" = 1 ] || findings+=("thema-Topic: $(paste -sd, <<< "${thema:-fehlt}") (genau eins erwartet)")
 
   group=""
   if [ -n "$typ" ] && [ "$(grep -c . <<< "$typ")" = 1 ]; then
@@ -50,14 +50,17 @@ for line in "${repos[@]}"; do
 
     wf="$(prof workflow '.')"
     files="$(gh api "repos/$repo/contents/.github/workflows" --jq '.[].path' 2> /dev/null || true)"
-    callers="" self_hosted=0 no_concurrency=""
+    callers="" no_concurrency=""
     for f in $files; do
       body="$(gh api "repos/$repo/contents/$f" -H 'Accept: application/vnd.github.raw' 2> /dev/null || true)"
       if [ -n "$wf" ] && grep -q "axelcypher/ci-workflows/.github/workflows/$wf@" <<< "$body"; then
         callers+="$f "
         grep -q '^concurrency:' <<< "$body" || no_concurrency+="$f "
       fi
-      grep -Eq 'self-hosted|helen-linux|RUNNER_PROFIL|CI_RUNNER' <<< "$body" && self_hosted=1
+      # Der Standard-Ausdruck der Templates wählt eigene Runner nur für private Repos
+      # (github.event.repository.private && …); solche Zeilen zählen nicht.
+      grep -E 'self-hosted|helen-linux|RUNNER_PROFIL|CI_RUNNER' <<< "$body" \
+        | grep -v 'github.event.repository.private &&' | grep -q . && self_hosted=1
     done
     if [ -n "$wf" ]; then
       [ -n "$callers" ] || findings+=("kein Workflow ruft ci-workflows/$wf auf")
