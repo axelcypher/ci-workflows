@@ -93,6 +93,15 @@ groups:
     secrets: {}
     variables: {}
 
+  fork:
+    # Forks und Spiegel ohne eigene CI (anki, qmk_firmware, qmk_module_signalrgb); Drift prüft nur Topics.
+    typ: typ-fork
+    workflow: ''
+    branches: []
+    protect: []
+    secrets: {}
+    variables: {}
+
   anki-addon:
     # Nur Topics (Tobias 03.12.).
     typ: typ-anki-addon
