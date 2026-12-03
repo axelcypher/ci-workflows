@@ -24,7 +24,8 @@ add() { report+="$1"$'\n'; }
 
 # Mit App-Token liefert nur installation/repositories auch private Repos (users/<owner>/repos zeigt einem
 # Installations-Token nur öffentliche); mit einem PAT (DRIFT_TOKEN) bleibt users/<owner>/repos.
-jq_row='select(.archived | not) | [.name, .visibility, (.topics | join(","))] | @tsv'
+# Templates (typ-template) haben bewusst kein thema-Topic und keine CI; sie fallen hier heraus.
+jq_row='select((.archived | not) and (.is_template | not)) | [.name, .visibility, (.topics | join(","))] | @tsv'
 if gh api 'installation/repositories?per_page=1' --silent 2> /dev/null; then
   mapfile -t repos < <(gh api 'installation/repositories?per_page=100' --paginate \
     --jq ".repositories[] | select(.owner.login == \"$owner\") | $jq_row")
@@ -65,7 +66,8 @@ check_group() {
 for line in "${repos[@]}"; do
   IFS=$'\t' read -r name visibility topics <<< "$line"
   repo="$owner/$name"
-  [ "$name" = ci-workflows ] && continue
+  # ci-workflows und ci-drift sind die CI selbst; waybound bleibt unangetastet (Tobias).
+  case "$name" in ci-workflows | ci-drift | waybound) continue ;; esac
   typ="$(tr ',' '\n' <<< "$topics" | grep '^typ-' || true)"
   thema="$(tr ',' '\n' <<< "$topics" | grep '^thema-' || true)"
   findings=() self_hosted=0 groups="" branches_seen=""
@@ -88,7 +90,7 @@ for line in "${repos[@]}"; do
     files="$(gh api "repos/$repo/contents/.github/workflows" --jq '.[].path' 2> /dev/null || true)"
     for f in $files; do
       body="$(gh api "repos/$repo/contents/$f" -H 'Accept: application/vnd.github.raw' 2> /dev/null || true)"
-      grep -E 'self-hosted|helen-linux|RUNNER_PROFIL|CI_RUNNER' <<< "$body" \
+      grep -vE '^[[:space:]]*#' <<< "$body" | grep -E 'self-hosted|helen-linux|RUNNER_PROFIL|CI_RUNNER' \
         | grep -v 'github.event.repository.private &&' | grep -q . && self_hosted=1
     done
     secrets="$(gh api "repos/$repo/actions/secrets" --jq '.secrets[].name' 2> /dev/null || echo '?')"
