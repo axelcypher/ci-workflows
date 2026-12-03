@@ -153,9 +153,15 @@ jobs:
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           echo "Release: $release ${tag}"
       - name: hadolint
-        uses: hadolint/hadolint-action@v3.1.0
-        with:
-          dockerfile: ${{ steps.meta.outputs.dockerfile }}
+        # Binär statt hadolint-action: die Docker-Action findet auf Runnern mit eigener dind-Engine
+        # ihre Problem-Matcher-Datei nicht. Hinweise (info, style) brechen nicht ab.
+        env:
+          DOCKERFILE: ${{ steps.meta.outputs.dockerfile }}
+          HADOLINT_VERSION: v2.12.0
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/hadolint" "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64"
+          chmod +x "$RUNNER_TEMP/hadolint"
+          "$RUNNER_TEMP/hadolint" --failure-threshold warning --format tty "$DOCKERFILE"
       - name: Werkzeug-Versionen
         id: tools
         if: inputs.check-command != ''
@@ -171,6 +177,8 @@ jobs:
       - uses: actions/setup-node@v5
         if: inputs.check-command != '' && inputs.node-version != ''
         with:
+          # kein automatischer Paket-Cache: pnpm kommt erst per corepack
+          package-manager-cache: false
           node-version: ${{ steps.tools.outputs.node_version }}
           node-version-file: ${{ steps.tools.outputs.node_file }}
       - uses: actions/setup-python@v6

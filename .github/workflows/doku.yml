@@ -37,6 +37,8 @@ jobs:
           path: obsidian-homelab-views
       - uses: actions/setup-node@v5
         with:
+          # kein automatischer Paket-Cache: pnpm kommt erst per corepack
+          package-manager-cache: false
           node-version: ${{ inputs.node-version }}
       - name: Prüfskript
         working-directory: vault

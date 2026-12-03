@@ -44,6 +44,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
+          # kein automatischer Paket-Cache: pnpm kommt erst per corepack
+          package-manager-cache: false
           node-version: ${{ inputs.node-version }}
       - name: Versionen
         id: version
