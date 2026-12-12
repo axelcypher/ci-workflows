@@ -17,7 +17,7 @@ Regeln und Standards: Obsidian-Vault, `homelab-docs/docs/apps/GitHub-Repos nach 
 | `doku.yml` | Doku und Vault: `validate-vault.mjs` | template-doku |
 | `drift.yml` | Drift-Wächter, wöchentlich aus einem privaten Repo | – |
 
-Keine zentralen Workflows und keine Templates: GitOps (Tobias 03.12.), Forks und Spiegel, Anki-Addons (nur Topics). Native Windows-Apps (Latinum) folgen, wenn der Windows-Standard bestätigt ist; Browser-Erweiterungen, wenn ihr Standard steht.
+Keine zentralen Workflows und keine Templates: GitOps (Tobias 03.12.), Forks und Spiegel, Anki-Addons (nur Topics). Native Windows-Apps (Latinum) bauen noch mit eigenen Workflows, veröffentlichen aber über den gemeinsamen Baustein `github-release` (siehe „Release-Text“); Browser-Erweiterungen, wenn ihr Standard steht.
 
 ## Ablauf für alle Gruppen
 
@@ -30,9 +30,28 @@ Keine zentralen Workflows und keine Templates: GitOps (Tobias 03.12.), Forks und
 
 Obsidian-Plugins nehmen auch Tags ohne `v` an (Obsidian erwartet als Release-Tag die Version aus `manifest.json`).
 
-**Release ohne Tag von Hand (`release-on-main`, in `container.yml`, `obsidian-plugin.yml` und `android.yml`):** Ein Push auf den Default-Branch mit einer Version, für die es noch keinen Tag gibt, wirkt wie der Tag: Image bzw. Release-Dateien, Deploy-PR, danach legt der Workflow Tag und GitHub-Release an. Die Version kommt aus `package.json`, `VERSION` oder `version-command` (Obsidian: `manifest.json`, Android: nur `VERSION`, dort ist `0.0.0` noch kein Release; den Text des Android-Release liefert der Abschnitt `## [X.Y.Z]` aus `CHANGELOG.md`, sonst erzeugt ihn GitHub). Weil der Tag mit dem `GITHUB_TOKEN` entsteht, startet er keinen weiteren Lauf; gebaut wird im Lauf des Pushs auf `main`. Mit `release-on-main` setzt niemand den Tag von Hand, und der Aufrufer bricht Läufe auf `main` nicht ab (`cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`), sonst landet das Release auf dem nächsten Commit. Ablauf wie bei Latinum: `main` bekommt nur PRs aus `dev`, der Merge mit erhöhter Version ist das Release. Der Aufrufer braucht dafür `permissions: contents: write`.
+**Release ohne Tag von Hand (`release-on-main`, in `container.yml`, `obsidian-plugin.yml` und `android.yml`):** Ein Push auf den Default-Branch mit einer Version, für die es noch keinen Tag gibt, wirkt wie der Tag: Image bzw. Release-Dateien, Deploy-PR, danach legt der Workflow Tag und GitHub-Release an. Die Version kommt aus `package.json`, `VERSION` oder `version-command` (Obsidian: `manifest.json`, Android: nur `VERSION`, dort ist `0.0.0` noch kein Release; den Text des Android-Release liefert der Abschnitt `## [X.Y.Z]` aus `CHANGELOG.md`, siehe „Release-Text“). Weil der Tag mit dem `GITHUB_TOKEN` entsteht, startet er keinen weiteren Lauf; gebaut wird im Lauf des Pushs auf `main`. Mit `release-on-main` setzt niemand den Tag von Hand, und der Aufrufer bricht Läufe auf `main` nicht ab (`cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`), sonst landet das Release auf dem nächsten Commit. Ablauf wie bei Latinum: `main` bekommt nur PRs aus `dev`, der Merge mit erhöhter Version ist das Release. Der Aufrufer braucht dafür `permissions: contents: write`.
 
 **Container-Dienste (`container.yml`):** Der Prüfbefehl bekommt seine Werkzeuge über `node-version` (auch `file:.nvmrc`), `python-version` und `go-version` (auch `file:go.mod`). `smoke-command` startet das gebaute Image (Variable `IMAGE`) im Testbuild und vor jedem Push. Den Deploy-PR öffnet die GitHub App `axelcypher-homelab-deploy` (Secrets `DEPLOY_APP_ID`, `DEPLOY_APP_PRIVATE_KEY` aus Vault `extern/github/deploy-app`, setzt das Bootstrap; Token je Lauf mit `actions/create-github-app-token`). Er setzt das Release-Tag in einer Datei (`deploy-file`, `deploy-kind`, `deploy-key`) oder in mehreren (`deploy-targets`, je Zeile `<datei> <yaml|env> <schlüssel>`, z. B. k3s-`values.yaml` und Docker-`prod.env`). Ein Repo mit mehreren Images ruft `container.yml` je Image parallel auf; nur ein Aufruf legt das Release an und öffnet den Deploy-PR, die anderen setzen `create-release: false` und kein `deploy-repo`. Weil der Workflow einen Release-Job enthält, gibt jeder Aufrufer `contents: write` und `packages: write`.
+
+## Release-Text: CHANGELOG.md, Baustein `github-release`
+
+Jedes Release bekommt seinen Text aus dem Abschnitt `## [X.Y.Z]` in `CHANGELOG.md`, in allen Repos gleich (Tobias 12.12.). Keine von GitHub erzeugten PR-Listen, keine eigenen Release-Dateien je Repo.
+
+- **Format:** [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), auf Englisch. Oben `## [Unreleased]`, je Release `## [X.Y.Z] - YYYY-MM-DD`, darunter nur die Abschnitte `### Added`, `### Changed`, `### Deprecated`, `### Removed`, `### Fixed`, `### Security` in dieser Reihenfolge, Einträge als `- …`.
+- **Baustein:** `.github/actions/github-release` (Composite Action) legt das Release an oder vervollständigt es: Text aus dem Abschnitt (fehlt er oder ist er leer, bricht der Schritt vor dem Veröffentlichen ab), Tag auf dem Commit des Laufs (im Tag-Lauf `--verify-tag`), `-` in der Version = Vorabversion, ein zweiter Lauf ergänzt nur fehlende Dateien, ein hängender Entwurf wird abgeschlossen. `android.yml` nutzt ihn, die Windows-Apps rufen ihn in ihrem Release-Job auf:
+
+```yaml
+- uses: axelcypher/ci-workflows/.github/actions/github-release@v1
+  with:
+    tag: v${{ env.VERSION }}
+    files: |
+      dist/*.msi
+      dist/SHA256SUMS.txt
+```
+
+  Eingaben: `tag` (Pflicht), `files` (eine Datei oder ein Glob je Zeile, leer = ohne Dateien), `changelog` (Standard `CHANGELOG.md`), `title` (Standard der Tag), `append` (Markdown unter dem Abschnitt), `target` (Standard `github.sha`), `token` (Standard `github.token`, braucht `contents: write`). Läuft mit `bash`, also auch auf Windows-Runnern.
+- **Prüfen vor dem Release:** `bash release.sh notes X.Y.Z CHANGELOG.md` aus dem Ordner des Bausteins gibt den Abschnitt aus oder bricht ab.
 
 ## Einbinden
 
