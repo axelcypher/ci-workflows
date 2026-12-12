@@ -1,0 +1,54 @@
+name: GitHub release from CHANGELOG.md
+description: >-
+  Creates or completes the GitHub release vX.Y.Z with the given files. The release text is always the
+  section "## [X.Y.Z]" of CHANGELOG.md (Keep a Changelog, English); a missing or empty section fails the
+  step before anything is published. Shared by every group workflow and by the Windows apps.
+
+inputs:
+  tag:
+    description: Release tag, vX.Y.Z or vX.Y.Z-rc.N (a hyphen marks a pre-release)
+    required: true
+  files:
+    description: Files to attach, one path or glob per line (relative to the workspace); empty for a release without files
+    required: false
+    default: ''
+  changelog:
+    description: Path of the changelog
+    required: false
+    default: CHANGELOG.md
+  title:
+    description: Release title (default the tag)
+    required: false
+    default: ''
+  append:
+    description: Markdown appended below the changelog section (e.g. an image reference)
+    required: false
+    default: ''
+  target:
+    description: Commit the tag is created on when it does not exist yet (ignored in tag runs)
+    required: false
+    default: ${{ github.sha }}
+  token:
+    description: Token with contents write
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  notes-file:
+    description: File with the release text
+    value: ${{ steps.release.outputs.notes-file }}
+
+runs:
+  using: composite
+  steps:
+    - id: release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        TAG: ${{ inputs.tag }}
+        FILES: ${{ inputs.files }}
+        CHANGELOG: ${{ inputs.changelog }}
+        TITLE: ${{ inputs.title }}
+        APPEND: ${{ inputs.append }}
+        TARGET: ${{ inputs.target }}
+      run: bash "$GITHUB_ACTION_PATH/release.sh" publish
