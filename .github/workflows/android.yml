@@ -74,6 +74,10 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: read
+    env:
+      # Eigene Runner haben oft keine UTF-8-Locale; ohne sie scheitert der Kotlin-Compiler an Umlauten in Namen.
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
     outputs:
       release: ${{ steps.release.outputs.release }}
       tag: ${{ steps.release.outputs.tag }}
@@ -122,6 +126,44 @@ jobs:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
       - uses: gradle/actions/setup-gradle@v4
+      - name: Maven-Spiegel
+        shell: bash
+        run: |
+          # Maven Central antwortet GitHub-Runnern oft mit 429; Googles Spiegel liefert dieselben Dateien (wie im Image
+          # der helen-Runner). Das Init-Skript lenkt nur repo.maven.apache.org und repo1.maven.org um.
+          dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$dir"
+          cat > "$dir/ci-workflows-maven-mirror.init.gradle.kts" <<'EOF'
+          val mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+          fun org.gradle.api.artifacts.dsl.RepositoryHandler.useMirror() {
+              all {
+                  if (this is MavenArtifactRepository) {
+                      val u = url.toString()
+                      if (u.startsWith("https://repo.maven.apache.org/") || u.startsWith("https://repo1.maven.org/")) setUrl(mirror)
+                  }
+              }
+          }
+          // beforeSettings: all {} gilt auch für Repositorys, die settings.gradle.kts erst danach einträgt.
+          beforeSettings {
+              pluginManagement.repositories.useMirror()
+              dependencyResolutionManagement.repositories.useMirror()
+          }
+          allprojects {
+              repositories.useMirror()
+              buildscript.repositories.useMirror()
+          }
+          EOF
+      - name: Android-SDK nötig?
+        id: sdk
+        shell: bash
+        run: |
+          # GitHub-hosted Runner bringen das SDK mit; eigene Runner (helen-linux) nicht.
+          if [ -n "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ]; then echo "needed=false" >> "$GITHUB_OUTPUT"; else echo "needed=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: android-actions/setup-android@v3
+        if: steps.sdk.outputs.needed == 'true'
+        with:
+          # Ohne Angabe will die Action auch das alte Paket 'tools', das es nicht mehr gibt; den Rest lädt AGP.
+          packages: platform-tools
       - name: Dateien aus Secrets
         if: inputs.files-base64 != ''
         env:
@@ -167,6 +209,8 @@ jobs:
     permissions:
       contents: write
     env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -188,6 +232,44 @@ jobs:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
       - uses: gradle/actions/setup-gradle@v4
+      - name: Maven-Spiegel
+        shell: bash
+        run: |
+          # Maven Central antwortet GitHub-Runnern oft mit 429; Googles Spiegel liefert dieselben Dateien (wie im Image
+          # der helen-Runner). Das Init-Skript lenkt nur repo.maven.apache.org und repo1.maven.org um.
+          dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$dir"
+          cat > "$dir/ci-workflows-maven-mirror.init.gradle.kts" <<'EOF'
+          val mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+          fun org.gradle.api.artifacts.dsl.RepositoryHandler.useMirror() {
+              all {
+                  if (this is MavenArtifactRepository) {
+                      val u = url.toString()
+                      if (u.startsWith("https://repo.maven.apache.org/") || u.startsWith("https://repo1.maven.org/")) setUrl(mirror)
+                  }
+              }
+          }
+          // beforeSettings: all {} gilt auch für Repositorys, die settings.gradle.kts erst danach einträgt.
+          beforeSettings {
+              pluginManagement.repositories.useMirror()
+              dependencyResolutionManagement.repositories.useMirror()
+          }
+          allprojects {
+              repositories.useMirror()
+              buildscript.repositories.useMirror()
+          }
+          EOF
+      - name: Android-SDK nötig?
+        id: sdk
+        shell: bash
+        run: |
+          # GitHub-hosted Runner bringen das SDK mit; eigene Runner (helen-linux) nicht.
+          if [ -n "${ANDROID_HOME:-}${ANDROID_SDK_ROOT:-}" ]; then echo "needed=false" >> "$GITHUB_OUTPUT"; else echo "needed=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: android-actions/setup-android@v3
+        if: steps.sdk.outputs.needed == 'true'
+        with:
+          # Ohne Angabe will die Action auch das alte Paket 'tools', das es nicht mehr gibt; den Rest lädt AGP.
+          packages: platform-tools
       - name: Dateien aus Secrets
         if: inputs.files-base64 != ''
         env:

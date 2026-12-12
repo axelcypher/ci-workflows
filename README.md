@@ -53,6 +53,14 @@ jobs:
 - **concurrency** setzt der Aufrufer (je Workflow und Ref, `cancel-in-progress: true`; mit `release-on-main` `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`).
 - **Template-Schutz:** In Repos, deren Name mit `template-` beginnt, läuft die CI nicht.
 
+## Android: Spiegel, Locale, SDK
+
+`android.yml` legt in beiden Jobs ein Gradle-Init-Skript an, das Maven Central (`repo.maven.apache.org`,
+`repo1.maven.org`) auf Googles Spiegel `maven-central.storage-download.googleapis.com` umlenkt, weil Maven Central
+GitHub-Runnern oft mit 429 antwortet (wie im Image der helen-Runner). Die Jobs laufen mit `LANG`/`LC_ALL` = `C.UTF-8`.
+Fehlt dem Runner das Android-SDK (`ANDROID_HOME` leer, etwa `helen-linux`), richtet `android-actions/setup-android`
+es ein; GitHub-hosted Runner bringen es mit.
+
 ## Versionscode bei Android und Tauri
 
 `github.run_number` zählt je Workflow-Datei von vorn. Apps, deren Updater den Versionscode vergleicht (bisher
