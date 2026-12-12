@@ -34,6 +34,7 @@ publish() {
   local files=() line matched
   while IFS= read -r line; do
     line="${line%$'\r'}"
+    line="${line//\\//}" # Windows paths: backslashes would be glob escapes
     [ -n "${line// }" ] || continue
     # shellcheck disable=SC2206 # the line is a glob on purpose
     matched=($line)
