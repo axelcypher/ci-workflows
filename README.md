@@ -30,7 +30,7 @@ Keine zentralen Workflows und keine Templates: GitOps (Tobias 03.12.), Forks und
 
 Obsidian-Plugins nehmen auch Tags ohne `v` an (Obsidian erwartet als Release-Tag die Version aus `manifest.json`).
 
-**Release ohne Tag von Hand (`release-on-main`, bisher in `container.yml` und `obsidian-plugin.yml`):** Ein Push auf den Default-Branch mit einer Version, für die es noch keinen Tag gibt, wirkt wie der Tag: Image bzw. Release-Dateien, Deploy-PR, danach legt der Workflow Tag und GitHub-Release an. Die Version kommt aus `package.json`, `VERSION` oder `version-command` (Obsidian: `manifest.json`). Ablauf wie bei Latinum: `main` bekommt nur PRs aus `dev`, der Merge mit erhöhter Version ist das Release. Der Aufrufer braucht dafür `permissions: contents: write`.
+**Release ohne Tag von Hand (`release-on-main`, in `container.yml`, `obsidian-plugin.yml` und `android.yml`):** Ein Push auf den Default-Branch mit einer Version, für die es noch keinen Tag gibt, wirkt wie der Tag: Image bzw. Release-Dateien, Deploy-PR, danach legt der Workflow Tag und GitHub-Release an. Die Version kommt aus `package.json`, `VERSION` oder `version-command` (Obsidian: `manifest.json`, Android: nur `VERSION`, dort ist `0.0.0` noch kein Release; den Text des Android-Release liefert der Abschnitt `## [X.Y.Z]` aus `CHANGELOG.md`, sonst erzeugt ihn GitHub). Weil der Tag mit dem `GITHUB_TOKEN` entsteht, startet er keinen weiteren Lauf; gebaut wird im Lauf des Pushs auf `main`. Mit `release-on-main` setzt niemand den Tag von Hand, und der Aufrufer bricht Läufe auf `main` nicht ab (`cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`), sonst landet das Release auf dem nächsten Commit. Ablauf wie bei Latinum: `main` bekommt nur PRs aus `dev`, der Merge mit erhöhter Version ist das Release. Der Aufrufer braucht dafür `permissions: contents: write`.
 
 **Container-Dienste (`container.yml`):** Der Prüfbefehl bekommt seine Werkzeuge über `node-version` (auch `file:.nvmrc`), `python-version` und `go-version` (auch `file:go.mod`). `smoke-command` startet das gebaute Image (Variable `IMAGE`) im Testbuild und vor jedem Push. Den Deploy-PR öffnet die GitHub App `axelcypher-homelab-deploy` (Secrets `DEPLOY_APP_ID`, `DEPLOY_APP_PRIVATE_KEY` aus Vault `extern/github/deploy-app`, setzt das Bootstrap; Token je Lauf mit `actions/create-github-app-token`). Er setzt das Release-Tag in einer Datei (`deploy-file`, `deploy-kind`, `deploy-key`) oder in mehreren (`deploy-targets`, je Zeile `<datei> <yaml|env> <schlüssel>`, z. B. k3s-`values.yaml` und Docker-`prod.env`). Ein Repo mit mehreren Images ruft `container.yml` je Image parallel auf; nur ein Aufruf legt das Release an und öffnet den Deploy-PR, die anderen setzen `create-release: false` und kein `deploy-repo`. Weil der Workflow einen Release-Job enthält, gibt jeder Aufrufer `contents: write` und `packages: write`.
 
@@ -48,9 +48,9 @@ jobs:
     secrets: inherit
 ```
 
-- **Version:** `@v1` ist ein beweglicher Tag auf dem letzten kompatiblen Stand. Brechende Änderungen bekommen `v2`; die Repos ziehen dann bewusst nach.
+- **Version:** `@v1` ist ein beweglicher Tag auf dem letzten kompatiblen Stand. Brechende Änderungen bekommen `v2`; die Repos ziehen dann bewusst nach. Verschoben wird `v1` nur nach Tobias' Freigabe mit dem genauen Commit, über den Workflow `tag-v1.yml` (von Hand auf `main` starten, Eingabe `commit` = aktueller Stand von `main`, sonst bricht er ab).
 - **Runner:** öffentliche Repos immer GitHub-hosted. Private Repos nach der Variable `RUNNER_PROFIL`: `homelab` = Docker-Runner auf vm-docker-01/-02 (`["self-hosted","homelab"]`), `switch` = Schalter `CI_RUNNER` (`helen` → `helen-linux`, sonst GitHub-hosted). Der Ausdruck steht fertig im Template.
-- **concurrency** setzt der Aufrufer (je Workflow und Ref, `cancel-in-progress: true`).
+- **concurrency** setzt der Aufrufer (je Workflow und Ref, `cancel-in-progress: true`; mit `release-on-main` `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`).
 - **Template-Schutz:** In Repos, deren Name mit `template-` beginnt, läuft die CI nicht.
 
 ## Versionscode bei Android und Tauri

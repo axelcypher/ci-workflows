@@ -1,0 +1,69 @@
+name: Tag v1 verschieben
+
+# v1 ist der bewegliche Tag, den alle Aufrufer einbinden (README, „Version“). Verschoben wird er nur nach
+# Tobias' Freigabe mit dem genauen Commit und nur auf den aktuellen Stand von main: Ist main inzwischen
+# weiter, bricht der Lauf ab und der neue Stand braucht eine neue Freigabe. Nur von Hand, nur auf main.
+# Den GITHUB_TOKEN lässt GitHub einen Tag nicht über Änderungen an Workflow-Dateien hinweg verschieben,
+# wohl aber einen neuen Tag auf dem Stand des Default-Branch anlegen. Deshalb erst verschieben; wird das
+# abgelehnt, mit einem Probe-Tag prüfen, dass Anlegen geht, dann v1 löschen und auf dem Commit neu
+# anlegen. Dazwischen fehlt v1 für etwa eine Sekunde.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Freigegebener Commit (voller Hash), muss der aktuelle Stand von main sein
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tag-v1
+  cancel-in-progress: false
+
+jobs:
+  move:
+    name: v1 auf main setzen
+    runs-on: ubuntu-24.04
+    steps:
+      - name: v1 verschieben
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/$MAIN" ] || { echo "::error::nur auf $MAIN starten, nicht auf $GITHUB_REF"; exit 1; }
+          commit="$(tr -d '[:space:]' <<< "${INPUT_COMMIT,,}")"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit muss ein voller Hash (40 Zeichen) sein"; exit 1; }
+          head="$(gh api "repos/$GITHUB_REPOSITORY/branches/$MAIN" --jq .commit.sha)"
+          [ "$commit" = "$head" ] || { echo "::error::$commit ist nicht der Stand von $MAIN ($head), neu freigeben lassen"; exit 1; }
+          git_api="repos/$GITHUB_REPOSITORY/git"
+          old="$(gh api "$git_api/ref/tags/v1" --jq .object.sha)"
+          if [ "$old" = "$commit" ]; then echo "v1 steht schon auf $commit." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          create() { # legt refs/tags/$1 auf $commit an, bis zu drei Versuche
+            for i in 1 2 3; do
+              gh api -X POST "$git_api/refs" -f ref="refs/tags/$1" -f sha="$commit" > /dev/null && return 0
+              sleep $((i * 2))
+            done
+            return 1
+          }
+          if gh api -X PATCH "$git_api/refs/tags/v1" -f sha="$commit" -F force=true > /dev/null 2> "$RUNNER_TEMP/patch.txt"; then
+            how="verschoben"
+          else
+            reason="$(head -c 300 "$RUNNER_TEMP/patch.txt")"
+            # Nur die Ablehnung wegen Workflow-Dateien (403) führt zum Neuanlegen, sonst bleibt v1 unangetastet.
+            grep -q 'HTTP 403' "$RUNNER_TEMP/patch.txt" || { echo "::error::Verschieben fehlgeschlagen: $reason"; exit 1; }
+            echo "::notice::Verschieben abgelehnt: $reason"
+            probe="v1-probe-$GITHUB_RUN_ID"
+            create "$probe" || { echo "::error::Auch ein neuer Tag auf $commit wird abgelehnt, v1 bleibt auf $old"; exit 1; }
+            gh api -X DELETE "$git_api/refs/tags/$probe" || echo "::warning::Probe-Tag $probe bitte löschen"
+            gh api -X DELETE "$git_api/refs/tags/v1"
+            create v1 || { echo "::error::v1 ist gelöscht und ließ sich nicht neu anlegen (vorher $old)"; exit 1; }
+            how="neu angelegt"
+          fi
+          now="$(gh api "$git_api/ref/tags/v1" --jq .object.sha)"
+          [ "$now" = "$commit" ] || { echo "::error::v1 steht auf $now statt $commit"; exit 1; }
+          echo "v1: $old -> $commit ($how)" | tee -a "$GITHUB_STEP_SUMMARY"
