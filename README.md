@@ -57,9 +57,12 @@ jobs:
 
 `android.yml` legt in beiden Jobs ein Gradle-Init-Skript an, das Maven Central (`repo.maven.apache.org`,
 `repo1.maven.org`) auf Googles Spiegel `maven-central.storage-download.googleapis.com` umlenkt, weil Maven Central
-GitHub-Runnern oft mit 429 antwortet (wie im Image der helen-Runner). Die Jobs laufen mit `LANG`/`LC_ALL` = `C.UTF-8`.
-Fehlt dem Runner das Android-SDK (`ANDROID_HOME` leer, etwa `helen-linux`), richtet `android-actions/setup-android`
-es ein; GitHub-hosted Runner bringen es mit.
+GitHub-Runnern oft mit 429 antwortet (wie im Image der helen-Runner). Fehlt dem Spiegel eine Datei, fragt Gradle danach
+Maven Central selbst (Repository am Ende der Settings-Repositorys). Steht `mavenCentral()` in `pluginManagement` vor
+`gradlePluginPortal()` (wie in der Vorlage), kommen auch Plugin-Dateien vom Spiegel. Der letzte Schritt jedes Jobs
+löscht das Skript wieder. Die Jobs laufen mit `LANG`/`LC_ALL` = `C.UTF-8`. Fehlt dem Runner das Android-SDK (kein
+Ordner unter `ANDROID_HOME`, etwa `helen-linux`), richtet `android-actions/setup-android` es ein (ohne Cache, die
+Runner dort sind ephemeral; die Action nimmt dabei die SDK-Lizenzen an); GitHub-hosted Runner bringen es mit.
 
 ## Versionscode bei Android und Tauri
 
