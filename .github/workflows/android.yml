@@ -254,8 +254,13 @@ jobs:
           fi
           state="$(gh release view "$TAG" --json isDraft,targetCommitish --jq '"\(.isDraft) \(.targetCommitish)"' 2> /dev/null || true)"
           if [ "${state%% *}" = false ]; then
-            # Veröffentlicht (zweiter Lauf desselben Release): Dateien nicht ersetzen, ihr Versionscode wäre ein anderer.
-            echo "::notice::$TAG ist schon veröffentlicht, keine neuen Dateien"; exit 0
+            # Veröffentlicht (zweiter Lauf oder Release, das ein anderer Workflow angelegt hat): nur fehlende Dateien
+            # ergänzen, vorhandene nie ersetzen (ihr Versionscode wäre ein anderer).
+            have="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+            missing=()
+            for f in "${files[@]}"; do grep -qxF "$(basename "$f")" <<< "$have" || missing+=("$f"); done
+            if [ ${#missing[@]} -gt 0 ]; then gh release upload "$TAG" "${missing[@]}"; else echo "::notice::$TAG hat alle Dateien schon"; fi
+            exit 0
           fi
           if [ "${state%% *}" = true ] && [ ${#where[@]} -gt 0 ] && [ "${state#* }" != "$GITHUB_SHA" ]; then
             # Entwurf eines abgebrochenen Laufs auf einem anderen Commit: verwerfen und neu anlegen.
