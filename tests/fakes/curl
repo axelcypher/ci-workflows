@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Gespieltes curl für „PR anlegen“: hält die Anfrage in $HUB/pull.json fest und antwortet mit dem Status aus
+# $HUB/pull-status (sonst 201); „netz“ = keine Verbindung.
+set -euo pipefail
+out="" url="" data="" auth=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -H) [[ "$2" != Authorization:* ]] || auth="$2"; shift 2 ;;
+    -d) data="$2"; shift 2 ;;
+    -w | -X) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+status="$(cat "$HUB/pull-status" 2> /dev/null || echo 201)"
+if [ "$status" = netz ]; then printf 000; echo 'curl: (6) Could not resolve host' >&2; exit 6; fi
+jq -c --arg url "$url" --arg auth "$auth" '. + {url: $url, auth: $auth}' <<< "$data" >> "$HUB/pull.json"
+echo "{\"html_url\": \"https://github.example.test/pull/1\", \"message\": \"Antwort $status\"}" > "$out"
+printf '%s' "$status"

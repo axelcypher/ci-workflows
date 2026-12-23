@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Gespieltes gh. Der Stand „auf GitHub“ liegt als Dateien unter $HUB:
+#   repos/<owner>/<name>.json                    Repo; daneben im Ordner <name>/:
+#     topics.json, git/ref/heads/<branch>.json, git/ref/tags/<tag>.json, contents/<datei> (Rohinhalt),
+#     actions/secrets/<NAME> (Wert), actions/variables/<NAME>.json, releases/<tag>.json, issue.json
+#   app-token   vorhanden = das Token gehört einer GitHub App (installation/repositories geht, users/… zeigt nur öffentliche)
+#   calls       jeder Aufruf, eine Zeile
+#   fail, fail-once   je Zeile „<HTTP-Status|netz> <Muster>“: Aufrufe, deren Zeile in calls passt, scheitern (immer bzw. einmal)
+# Fehler wie beim echten gh: Bei einem HTTP-Fehler schreibt „gh api“ die Antwort von GitHub (JSON ohne Zeilenende) auf
+# stdout, auch mit --jq, und eine Meldung auf stderr. Ohne Netz oder Token bleibt stdout leer.
+set -euo pipefail
+silent=1 repo="${GITHUB_REPOSITORY:-}"
+
+die() { echo "$1" >&2; exit "${2:-1}"; }
+http() { # <Status> <Meldung>
+  [ "$silent" = 1 ] || printf '{"message":"%s","documentation_url":"https://docs.example.test/rest","status":"%s"}' "$2" "$1"
+  die "gh: $2 (HTTP $1)"
+}
+called() { # <Zeile>: aufzeichnen, eingestellten Fehler auslösen
+  local file status pattern n
+  printf '%s\n' "$1" >> "$HUB/calls"
+  [ -n "${GH_TOKEN:-}" ] || die 'gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN environment variable.' 4
+  for file in "$HUB/fail-once" "$HUB/fail"; do
+    [ -f "$file" ] || continue
+    n=0
+    while read -r status pattern; do
+      n=$((n + 1))
+      # shellcheck disable=SC2053 # das Muster soll als Muster wirken
+      [[ "$1" == $pattern ]] || continue
+      [ "$file" = "$HUB/fail" ] || sed -i "${n}d" "$file"
+      [ "$status" != netz ] || die 'error connecting to api.github.com'
+      http "$status" 'Gespielter Fehler'
+    done < "$file"
+  done
+}
+store() { mkdir -p "$(dirname "$1")" && cat > "$1"; } # <Datei>, Inhalt auf stdin
+
+repos() { # <Bedingung>: alle Repos als JSON-Liste, Topics eingesetzt
+  local f topics
+  for f in "$HUB"/repos/*/*.json; do
+    topics="$(jq -c .names "${f%.json}/topics.json" 2> /dev/null || echo '[]')"
+    jq -c --argjson t "$topics" '. + {topics: $t}' "$f"
+  done | jq -s "map(select($1))"
+}
+get() { # <Pfad>: Antwort auf stdout
+  local dir="$HUB/$1"
+  case "$1" in
+    installation/repositories)
+      [ -f "$HUB/app-token" ] || http 403 'You must authenticate with an installation access token'
+      repos true | jq '{repositories: .}' ;;
+    users/*/repos)
+      set -- "${1#users/}"
+      repos ".owner.login == \"${1%/repos}\" and (.visibility == \"public\" or $([ -f "$HUB/app-token" ] && echo false || echo true))" ;;
+    repos/*/branches/*) jq '{commit: .object}' "${dir/branches/git\/ref\/heads}.json" 2> /dev/null || http 404 'Branch not found' ;;
+    repos/*/actions/secrets) find "$dir" -type f -printf '%f\n' 2> /dev/null | sort | jq -R '{name: .}' | jq -s '{secrets: .}' ;;
+    *)
+      if [ -f "$dir.json" ]; then cat "$dir.json"
+      elif [ -d "$dir" ] && [[ "$1" == */contents/* ]]; then
+        find "$dir" -type f -printf '%f\n' | sort | jq -R --arg d "${1#*/contents/}" '{path: "\($d)/\(.)"}' | jq -s .
+      elif [ -f "$dir" ]; then cat "$dir"
+      else http 404 'Not Found'; fi ;;
+  esac
+}
+
+api() {
+  local method="" path="" filter="" input="" all=0 fields=() body file ref
+  silent=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -X) method="$2"; shift 2 ;;
+      -f | -F) fields+=("$2"); shift 2 ;;
+      -H) shift 2 ;;
+      --jq) filter="$2"; shift 2 ;;
+      --input) input=" $(cat)"; shift 2 ;;
+      --paginate) all=1; shift ;;
+      --silent) silent=1; shift ;;
+      -*) die "Fake-gh kennt die Option $1 nicht" ;;
+      *) path="${1%%\?*}"; shift ;;
+    esac
+  done
+  field() { printf '%s\n' "${fields[@]}" | sed -n "s/^$1=//p"; }
+  [ -n "$method" ] || { [ ${#fields[@]} -gt 0 ] && method=POST || method=GET; }
+  called "$method $path${fields[*]:+ ${fields[*]}}$input"
+  file="$HUB/${path/git\/refs/git\/ref}.json"
+  case "$method $path" in
+    GET\ *)
+      body="$(get "$path")" || { printf '%s' "$body"; exit 1; }
+      # Ohne --paginate kommt nur die erste Seite (PAGE_SIZE Einträge).
+      [ "$all" = 1 ] || [[ "$path" != */repos && "$path" != */repositories ]] ||
+        body="$(jq --argjson n "${PAGE_SIZE:-100}" 'if type == "array" then .[:$n] else .repositories |= .[:$n] end' <<< "$body")"
+      if [ "$silent" = 1 ]; then :; elif [ -n "$filter" ]; then jq -r "$filter" <<< "$body"; else printf '%s\n' "$body"; fi ;;
+    POST\ */git/refs)
+      ref="$(field ref)"; file="${file%.json}/${ref#refs/}.json"
+      [ ! -f "$file" ] || http 422 'Reference already exists'
+      jq -n --arg sha "$(field sha)" '{object: {sha: $sha}}' | store "$file" ;;
+    PATCH\ */git/refs/*)
+      [ -f "$file" ] || http 422 'Reference does not exist'
+      jq -n --arg sha "$(field sha)" '{object: {sha: $sha}}' | store "$file" ;;
+    PUT\ */topics) field 'names\[\]' | jq -R . | jq -s '{names: .}' | store "$file" ;;
+    DELETE\ *) [ -f "$file" ] || http 404 'Not Found'; rm "$file" ;;
+  esac
+}
+
+# GitHub ersetzt Leerzeichen und Sonderzeichen in Dateinamen durch Punkte.
+asset_name() { basename "$1" | sed 's/[^A-Za-z0-9_+@-]\{1,\}/./g'; }
+
+release() {
+  local command="$1" tag="$2" title="" notes="" target="" filter="" draft="" pre=false clobber=0 files=() f file have
+  called "release $*"
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --title) title="$2"; shift 2 ;;
+      --notes) notes="$2"; shift 2 ;;
+      --notes-file) notes="$(cat "$2")"; shift 2 ;;
+      --target) target="$2"; shift 2 ;;
+      --repo) repo="$2"; shift 2 ;;
+      --jq) filter="$2"; shift 2 ;;
+      --json) shift 2 ;;
+      --generate-notes) notes="(von GitHub erzeugt)"; shift ;;
+      --prerelease) pre=true; shift ;;
+      --clobber) clobber=1; shift ;;
+      --draft=false) draft=false; shift ;;
+      --verify-tag | --cleanup-tag | --yes) shift ;;
+      -*) die "Fake-gh kennt die Option $1 nicht" ;;
+      *) files+=("$1"); shift ;;
+    esac
+  done
+  file="$HUB/repos/$repo/releases/$tag.json"
+  [ "$command" = create ] || [ -f "$file" ] || die 'release not found'
+  # gh prüft alle Dateien, bevor es GitHub anspricht.
+  for f in "${files[@]}"; do [ -f "$f" ] || die "stat $f: no such file or directory"; done
+  case "$command" in
+    view) if [ -n "$filter" ]; then jq -r "$filter" "$file"; fi ;;
+    delete) rm "$file" ;;
+    create)
+      [ ! -f "$file" ] || die "a release with the same tag name already exists: $tag"
+      jq -n --arg t "$target" '{targetCommitish: $t, assets: [], isDraft: false}' | store "$file" ;;
+    upload)
+      have="$(jq -r '.assets[].name' "$file")"
+      for f in "${files[@]}"; do
+        [ "$clobber" = 1 ] || ! grep -qxF "$(asset_name "$f")" <<< "$have" || die "asset under the same name already exists: [$(asset_name "$f")]"
+      done ;;
+  esac
+  for f in "${files[@]}"; do
+    have="$(jq --arg n "$(asset_name "$f")" --rawfile c "$f" '.assets |= map(select(.name != $n)) + [{name: $n, content: $c}]' "$file")"
+    store "$file" <<< "$have"
+  done
+  if [ "$command" = create ] || [ "$command" = edit ]; then
+    have="$(jq --arg t "$title" --arg b "$notes" --argjson d "${draft:-null}" --argjson p "$pre" '. + {name: $t, body: $b, isPrerelease: $p, isDraft: (if $d == null then .isDraft else $d end)}' "$file")"
+    store "$file" <<< "$have"
+  fi
+}
+
+issue() {
+  local command="$1" file body="" title="" filter='.' state=OPEN
+  called "issue $*"
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo) repo="$2"; shift 2 ;;
+      --title) title="$2"; shift 2 ;;
+      --body-file) body="$(cat "$2")"; shift 2 ;;
+      --jq) filter="$2"; shift 2 ;;
+      --state | --search | --json | --comment) shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  file="$HUB/repos/$repo/issue.json"
+  case "$command" in
+    list) if [ -f "$file" ]; then jq -s . "$file"; else echo '[]'; fi | jq -r "$filter" ;;
+    create) jq -n --arg t "$title" --arg b "$body" '{number: 1, state: "OPEN", title: $t, body: $b}' | store "$file" ;;
+    edit) body="$(jq --arg b "$body" '.body = $b' "$file")"; store "$file" <<< "$body" ;;
+    close | reopen)
+      [ "$command" = reopen ] || state=CLOSED
+      body="$(jq --arg s "$state" '.state = $s' "$file")"; store "$file" <<< "$body" ;;
+  esac
+}
+
+case "$1 ${2:-}" in
+  api\ *) shift; api "$@" ;;
+  release\ *) shift; release "$@" ;;
+  issue\ *) shift; issue "$@" ;;
+  secret\ set) # <Name> --repo <Repo>, Wert auf stdin
+    called "$*"
+    printf '%s' "$(cat)" | store "$HUB/repos/$5/actions/secrets/$3" ;;
+  variable\ set) # <Name> --repo <Repo> --body <Wert>
+    called "$*"
+    jq -n --arg n "$3" --arg v "$7" '{name: $n, value: $v}' | store "$HUB/repos/$5/actions/variables/$3.json" ;;
+  *) die "Fake-gh kennt '$*' nicht" ;;
+esac
