@@ -91,12 +91,52 @@ addon_repo() { # <version auf main> <version auf dev>
 }
 addon_version_pr() { VERSION=1.2.3 IMAGE=ghcr.io/alice/app CONFIG=addon/config.yaml step ha-addon release "version in config.yaml per PR auf main und dev"; }
 
-@test "HA-Add-on: Version aus dem Tag, sonst aus config.yaml; Image klein geschrieben" {
+addon_changelog() { # <Überschrift>...
+  mkdir -p addon
+  { echo "# Changelog"; printf '\n## %s\n\n- Änderung\n' "$@"; } > addon/CHANGELOG.md
+}
+addon_release() { # [ON_MAIN]
+  : > "$GITHUB_OUTPUT"
+  ON_MAIN="${1:-true}" CHANGELOG=addon/CHANGELOG.md step ha-addon checks "Release?"
+}
+
+@test "HA-Add-on, Release?: Tag-Lauf ja, normaler Push nein, auch ohne CHANGELOG" {
+  origin_repo
+  GITHUB_REF=refs/tags/v1.2.3 GITHUB_REF_NAME=v1.2.3 addon_release false
+  equal "$(step_output release) $(step_output tag)" "true v1.2.3"
+  addon_release false
+  equal "$(step_output release)|$(step_output tag)" "false|"
+}
+
+@test "HA-Add-on, Release?: oberste Version im CHANGELOG ohne Tag, config.yaml zählt nicht" {
+  addon_repo 1.2.2 1.2.2
+  git tag v1.2.2
+  addon_changelog "[Unreleased]" "[1.2.3] - 2026-02-01" "[1.2.2]"
+  addon_release
+  equal "$(step_output release) $(step_output tag)" "true v1.2.3"
+  addon_changelog "[Unreleased]" "[1.2.2]" "[1.2.1]"
+  addon_release
+  equal "$(step_output release)|$(step_output tag)" "false|"
+}
+
+@test "HA-Add-on, Release?: fehlende oder unbrauchbare Version bricht ab" {
+  origin_repo
+  run addon_release
+  [ "$status" -ne 0 ]
+  for heading in "[Unreleased]" "[1.2]" "[1.2.3 beta]" "1.2.3"; do
+    addon_changelog "$heading"
+    run addon_release
+    [ "$status" -ne 0 ] || { echo "'$heading' geht durch"; return 1; }
+    equal "$(step_output release)" ""
+  done
+}
+
+@test "HA-Add-on: Version aus dem Release, sonst aus config.yaml; Image klein geschrieben" {
   addon_repo 1.2.2 1.2.2
   export GITHUB_REPOSITORY=Alice/App CONFIG=addon/config.yaml IMAGE_IN=""
-  GITHUB_REF=refs/tags/v1.2.3 GITHUB_REF_NAME=v1.2.3 step ha-addon checks "Version und Image"
+  TAG=v1.2.3 step ha-addon checks "Version und Image"
   equal "$(step_output version) $(step_output image)" "1.2.3 ghcr.io/alice/app"
-  step ha-addon checks "Version und Image"
+  TAG="" step ha-addon checks "Version und Image"
   equal "$(step_output version)" 1.2.2
 }
 
@@ -145,10 +185,16 @@ addon_version_pr() { VERSION=1.2.3 IMAGE=ghcr.io/alice/app CONFIG=addon/config.y
   mkdir addon
   printf '# Changelog\n\n## [1.2.30]\n\n- später\n\n## [1.2.3] - 2026-02-01\n\n- Fehler behoben\n\n## [1.2.2]\n\n- alt\n' > addon/CHANGELOG.md
   origin_repo
-  git tag v1.2.3
-  GITHUB_REF_NAME=v1.2.3 VERSION=1.2.3 IMAGE=ghcr.io/alice/app CHANGELOG=addon/CHANGELOG.md step ha-addon release "GitHub-Release"
+  export TAG=v1.2.3 VERSION=1.2.3 IMAGE=ghcr.io/alice/app CHANGELOG=addon/CHANGELOG.md
+  GITHUB_SHA="$(git rev-parse HEAD)"
+  # Push auf main: Der Tag entsteht auf dem gebauten Commit, auch wenn der Schritt davor auf einem anderen Branch endete
+  git checkout -q -b release/v1.2.3-dev && git rm -q addon/CHANGELOG.md && git commit -q -m "Version für dev"
+  step ha-addon release "GitHub-Release"
   equal "$(jq -r .body "$HUB/repos/alice/app/releases/v1.2.3.json" | grep .)" $'- Fehler behoben\nImage: `ghcr.io/alice/app:1.2.3`'
-  contains "$(writes)" "--verify-tag"
+  equal "$(jq -r .targetCommitish "$HUB/repos/alice/app/releases/v1.2.3.json")" "$GITHUB_SHA"
+  rm "$HUB/repos/alice/app/releases/v1.2.3.json" notes.md
+  GITHUB_REF=refs/tags/v1.2.3 GITHUB_REF_NAME=v1.2.3 step ha-addon release "GitHub-Release"
+  contains "$(writes | tail -n 1)" "--verify-tag"
 }
 
 # obsidian-plugin.yml
