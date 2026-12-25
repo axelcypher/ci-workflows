@@ -6,6 +6,8 @@ name: HA-Add-on (reusable)
 #   Push auf main       -> nur Prüfungen
 #   Tag vX.Y.Z auf main -> Image :X.Y.Z, :vX.Y.Z, :latest; danach PRs mit version in config.yaml für main und dev,
 #                          GitHub-Release mit dem Abschnitt aus CHANGELOG.md
+#   release-on-main     -> Push auf main mit neuem Abschnitt ## [X.Y.Z] in CHANGELOG.md wirkt wie der Tag; Tag und
+#                          GitHub-Release legt der Workflow an
 # Home Assistant zieht das Image-Tag aus config.yaml, deshalb wird die Version erst gesetzt, wenn das Image existiert.
 
 on:
@@ -26,6 +28,10 @@ on:
       platforms:
         type: string
         default: linux/amd64,linux/arm64
+      release-on-main:
+        description: Neuer Abschnitt in CHANGELOG.md auf main (Merge dev -> main) ist ein Release, ohne dass jemand einen Tag setzt
+        type: boolean
+        default: false
       check-command:
         description: Zusätzliche Prüfungen des Repos (Syntax, shellcheck, Tests); leer = keine
         type: string
@@ -38,6 +44,8 @@ jobs:
     permissions:
       contents: read
     outputs:
+      release: ${{ steps.release.outputs.release }}
+      tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
       image: ${{ steps.version.outputs.image }}
     steps:
@@ -59,16 +67,39 @@ jobs:
           curl -sSfL -o "$RUNNER_TEMP/hadolint" "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64"
           chmod +x "$RUNNER_TEMP/hadolint"
           "$RUNNER_TEMP/hadolint" --failure-threshold warning --ignore DL3006 --ignore DL3018 --format tty "$DOCKERFILE"
+      - name: Release?
+        id: release
+        # Auf main zählt CHANGELOG.md und nicht config.yaml: Dort steht die neue Version erst, wenn das Image existiert.
+        env:
+          ON_MAIN: ${{ inputs.release-on-main && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+          CHANGELOG: ${{ inputs.addon-dir }}/CHANGELOG.md
+        run: |
+          release=false tag=""
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            release=true tag="$GITHUB_REF_NAME"
+          elif [ "$ON_MAIN" = true ]; then
+            version="$(sed -nE '/^## \[[0-9]/{s/^## \[([^]]*)\].*/\1/p;q}' "$CHANGELOG")"
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "::error::$CHANGELOG: oberste Version '$version' ist kein X.Y.Z"; exit 1; }
+            if git rev-parse -q --verify "refs/tags/v$version" > /dev/null; then
+              echo "v$version gibt es schon, kein Release."
+            else
+              release=true tag="v$version"
+            fi
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Release: $release ${tag}"
       - name: Version und Image
         id: version
         env:
+          TAG: ${{ steps.release.outputs.tag }}
           IMAGE_IN: ${{ inputs.image }}
           CONFIG: ${{ inputs.addon-dir }}/config.yaml
         run: |
           image="${IMAGE_IN:-ghcr.io/${GITHUB_REPOSITORY}}"
           image="${image,,}"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
+          if [ -n "$TAG" ]; then
+            version="${TAG#v}"
           else
             version="$(yq -r '.version' "$CONFIG")"
           fi
@@ -120,7 +151,7 @@ jobs:
 
   image:
     name: Image bauen und pushen
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/dev' || needs.checks.outputs.release == 'true')
     needs: checks
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
@@ -144,9 +175,9 @@ jobs:
           tags: |
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
             type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
-            type=semver,pattern={{version}}
-            type=semver,pattern=v{{version}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=semver,pattern={{version}},value=${{ needs.checks.outputs.tag }},enable=${{ needs.checks.outputs.release == 'true' }}
+            type=semver,pattern=v{{version}},value=${{ needs.checks.outputs.tag }},enable=${{ needs.checks.outputs.release == 'true' }}
+            type=raw,value=latest,enable=${{ needs.checks.outputs.release == 'true' }}
       - uses: docker/build-push-action@v6
         with:
           context: ./${{ inputs.addon-dir }}
@@ -158,13 +189,14 @@ jobs:
 
   release:
     name: Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && needs.checks.outputs.release == 'true'
     needs: [checks, image]
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     permissions:
       contents: write
       pull-requests: write # Aufrufer brauchen ebenfalls pull-requests: write
     env:
+      TAG: ${{ needs.checks.outputs.tag }}
       VERSION: ${{ needs.checks.outputs.version }}
       IMAGE: ${{ needs.checks.outputs.image }}
       CONFIG: ${{ inputs.addon-dir }}/config.yaml
@@ -207,7 +239,9 @@ jobs:
           done
       - name: GitHub-Release
         run: |
-          git checkout "$GITHUB_REF_NAME"
+          git checkout "$GITHUB_SHA"
+          # Im Tag-Lauf muss es den Tag geben, sonst entsteht er auf dem gebauten Commit.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then on=(--verify-tag); else on=(--target "$GITHUB_SHA"); fi
           notes=""
           if [ -f "$CHANGELOG" ]; then
             awk -v v="$VERSION" '
@@ -219,7 +253,7 @@ jobs:
           fi
           if [ -n "$notes" ]; then
             printf '\nImage: `%s:%s`\n' "$IMAGE" "$VERSION" >> notes.md
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag
+            gh release create "$TAG" --title "$TAG" --notes-file notes.md "${on[@]}"
           else
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+            gh release create "$TAG" --title "$TAG" --generate-notes "${on[@]}"
           fi
