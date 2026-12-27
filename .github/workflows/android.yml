@@ -55,6 +55,10 @@ on:
         description: Neue Version in VERSION (Wurzel des Repos) auf main (Merge dev -> main) ist ein Release, ohne dass jemand einen Tag setzt
         type: boolean
         default: false
+      artifact-retention-days:
+        description: Tage, die das Artefakt android-<sha> (Push auf dev) aufbewahrt wird; 1 reicht, wenn nur ein späterer Job desselben Laufs es liest (spart Artefakt-Speicher des Kontos)
+        type: number
+        default: 14
     secrets:
       ANDROID_KEYSTORE_BASE64:
         required: false
@@ -358,7 +362,7 @@ jobs:
           path: |
             ${{ inputs.app-dir }}/${{ inputs.module }}/build/outputs/apk/release/*.apk
             ${{ inputs.app-dir }}/${{ inputs.module }}/build/outputs/bundle/release/*.aab
-          retention-days: 14
+          retention-days: ${{ inputs.artifact-retention-days }}
       - name: GitHub-Release
         if: needs.checks.outputs.release == 'true'
         # Gemeinsamer Baustein aller Gruppen: Text aus „## [X.Y.Z]“ in CHANGELOG.md (fehlt er, bricht der Schritt
