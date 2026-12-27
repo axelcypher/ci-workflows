@@ -90,6 +90,12 @@ runners there are ephemeral; the action accepts the SDK licenses in the process)
 workflow and `version-code-env` = name of the variable the build reads (e.g. `CLOSEBY_VERSION_CODE`).
 Both workflows set `CI_VERSION_CODE` and the named variable to `run_number + offset` from these.
 
+## Artifact retention for Android
+
+On a push to `dev`, `android.yml` keeps the signed APK and AAB as the artifact `android-<sha>` for 14 days.
+Callers that only read it in a later job of the same run (Castellan's Windows job) pass `artifact-retention-days: 1`,
+because artifacts of private repos count against the account's storage quota.
+
 ## Bootstrap
 
 `bootstrap/bootstrap.sh <owner/repo> --group <gruppe> --thema <thema-…>` sets up a repo: topics `typ-`/`thema-`, branch `dev`, branch protection, merge settings, `RUNNER_PROFIL` and the group's secrets from Vault (mount `apps`, mapping in `bootstrap/profiles.yaml`). Secret values are piped to `gh secret set` and never appear in the output; if a value is missing in Vault, the secret is skipped with a warning. `--dry-run` only shows what would happen.
