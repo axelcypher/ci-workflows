@@ -59,12 +59,14 @@ echo "Repo $repo ($visibility), Gruppe $group, App $app"
 # 1. Topics
 step "Topics"
 typ="$(prof typ '.')"
-mapfile -t keep < <(gh api "repos/$repo/topics" --jq '.names[] | select(startswith("typ-") or startswith("thema-") | not)')
+# Erst lesen, dann filtern: Scheitert das Lesen, bricht das Skript hier ab, statt die übrigen Topics zu löschen.
+old="$(gh api "repos/$repo/topics" --jq '.names[]')"
+mapfile -t keep < <(grep -vE '^(typ-|thema-|$)' <<< "$old")
 topics=("${keep[@]}" "$typ")
 if [ -n "$thema" ]; then
   topics+=("$thema")
 else
-  mapfile -t old_thema < <(gh api "repos/$repo/topics" --jq '.names[] | select(startswith("thema-"))')
+  mapfile -t old_thema < <(grep '^thema-' <<< "$old")
   [ ${#old_thema[@]} -gt 0 ] && topics+=("${old_thema[@]}") || warn "kein thema- gesetzt (--thema angeben)"
 fi
 args=(); for t in "${topics[@]}"; do [ -n "$t" ] && args+=(-f "names[]=$t"); done
@@ -136,12 +138,14 @@ else
   for s in "${secret_names[@]}"; do
     ref="$(prof secrets ".\"$s\"")"
     shown="${ref//\{app\}/$app}"
-    if ! vault_get "$ref" > /dev/null; then
+    # Nur einmal lesen: Fällt Vault danach aus, würde sonst ein leerer Wert gesetzt.
+    value="$(vault_get "$ref" || true)"
+    if [ -z "$value" ]; then
       warn "$s: nichts unter apps/$shown, übersprungen"
       continue
     fi
     if [ "$dry" = 1 ]; then echo "  (dry-run) $s aus apps/$shown"; continue; fi
-    vault_get "$ref" | gh secret set "$s" --repo "$repo"
+    printf '%s' "$value" | gh secret set "$s" --repo "$repo"
     echo "  $s gesetzt (aus apps/$shown)"
   done
   mapfile -t var_names < <(prof variables 'keys | .[]')

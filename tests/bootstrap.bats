@@ -95,7 +95,6 @@ runner_profile() { jq -r .value "$HUB/repos/alice/$1/actions/variables/RUNNER_PR
 }
 
 @test "Topics: scheitert das Lesen, bleiben die vorhandenen Topics erhalten" {
-  bug "CW-5: Netzfehler beim Lesen der Topics löscht alle Topics außer typ- und thema-"
   new_repo app private "typ-doku,python,discord-bot"
   fails_once netz "GET repos/alice/app/topics*"
   run bootstrap alice/app --group container --thema thema-webapp --skip-secrets
@@ -176,8 +175,17 @@ runner_profile() { jq -r .value "$HUB/repos/alice/$1/actions/variables/RUNNER_PR
   equal "$(ls "$HUB/repos/alice/app/actions/secrets")" DEPLOY_APP_ID
 }
 
+@test "ein leerer Wert im Vault überschreibt kein Secret" {
+  new_repo app
+  deploy_app_in_vault
+  bootstrap alice/app --group container --thema thema-webapp
+  : > "$VAULT_DIR/apps/extern/github/deploy-app/APP_ID"
+  run bootstrap alice/app --group container --thema thema-webapp
+  contains "$output" "WARNUNG: DEPLOY_APP_ID: nichts unter"
+  equal "$(secret app DEPLOY_APP_ID)" 4711
+}
+
 @test "bricht Vault mittendrin ab, bleibt ein vorhandenes Secret heil" {
-  bug "CW-6: fällt Vault zwischen Prüfen und Lesen aus, überschreibt bootstrap.sh das Secret mit einem leeren Wert"
   new_repo app
   deploy_app_in_vault
   bootstrap alice/app --group container --thema thema-webapp

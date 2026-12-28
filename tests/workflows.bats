@@ -316,10 +316,11 @@ plugin_versions() { ID_PATTERN='^axlc-[a-z0-9-]+$' step obsidian-plugin checks V
   GEN='echo alt > daten.lua' step wow-addon checks "Generator erzeugt keine Änderung"
   GEN='echo neu > daten.lua' run step wow-addon checks "Generator erzeugt keine Änderung"
   [ "$status" -ne 0 ]
+  GEN='rm daten.lua' run step wow-addon checks "Generator erzeugt keine Änderung"
+  [ "$status" -ne 0 ]
 }
 
 @test "WoW: Generator, der eine neue Datei schreibt, fällt auf" {
-  bug "CW-11: schreibt der Generator eine neue Datei, bleibt die Prüfung grün"
   echo alt > daten.lua
   origin_repo
   GEN='echo neu > daten2.lua' run step wow-addon checks "Generator erzeugt keine Änderung"

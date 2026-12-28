@@ -50,7 +50,7 @@ Every release takes its text from the `## [X.Y.Z]` section in `CHANGELOG.md`, th
       dist/SHA256SUMS.txt
 ```
 
-  Inputs: `tag` (required), `files` (one file or glob per line, empty = no files), `changelog` (default `CHANGELOG.md`), `title` (default: the tag), `append` (Markdown below the section), `target` (default `github.sha`), `token` (default `github.token`, needs `contents: write`). Runs with `bash`, so also on Windows runners.
+  Inputs: `tag` (required), `files` (one file or glob per line, spaces in names allowed, empty = no files), `changelog` (default `CHANGELOG.md`), `title` (default: the tag), `append` (Markdown below the section), `target` (default `github.sha`), `token` (default `github.token`, needs `contents: write`). Runs with `bash`, so also on Windows runners.
 - **Check before the release:** `bash release.sh notes X.Y.Z CHANGELOG.md` from the building block's folder prints the section or aborts.
 
 ## Integration
@@ -67,7 +67,7 @@ jobs:
     secrets: inherit
 ```
 
-- **Version:** `@v1` is a moving tag on the latest compatible state. Breaking changes get `v2`; the repos then follow deliberately. `v1` is only moved after Tobias' approval of the exact commit, via the workflow `tag-v1.yml` (start manually on `main`, input `commit` = current state of `main`, otherwise it aborts).
+- **Version:** `@v1` is a moving tag on the latest compatible state. Breaking changes get `v2`; the repos then follow deliberately. `v1` is only moved after Tobias' approval of the exact commit, via the workflow `tag-v1.yml` (start manually on `main`, input `commit` = current state of `main`, otherwise it aborts; if `v1` is missing, the run creates it).
 - **Runners:** public repos always GitHub-hosted. Private repos according to the variable `RUNNER_PROFIL`: `homelab` = Docker runners on vm-docker-01/-02 (`["self-hosted","homelab"]`), `switch` = switch `CI_RUNNER` (`helen` → `helen-linux`, otherwise GitHub-hosted). The expression is ready-made in the template.
 - **concurrency** is set by the caller (per workflow and ref, `cancel-in-progress: true`; with `release-on-main` `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}`).
 - **Template protection:** In repos whose name starts with `template-`, CI does not run.
@@ -98,13 +98,13 @@ because artifacts of private repos count against the account's storage quota.
 
 ## Bootstrap
 
-`bootstrap/bootstrap.sh <owner/repo> --group <gruppe> --thema <thema-…>` sets up a repo: topics `typ-`/`thema-`, branch `dev`, branch protection, merge settings, `RUNNER_PROFIL` and the group's secrets from Vault (mount `apps`, mapping in `bootstrap/profiles.yaml`). Secret values are piped to `gh secret set` and never appear in the output; if a value is missing in Vault, the secret is skipped with a warning. `--dry-run` only shows what would happen.
+`bootstrap/bootstrap.sh <owner/repo> --group <gruppe> --thema <thema-…>` sets up a repo: topics `typ-`/`thema-`, branch `dev`, branch protection, merge settings, `RUNNER_PROFIL` and the group's secrets from Vault (mount `apps`, mapping in `bootstrap/profiles.yaml`). Secret values are piped to `gh secret set` and never appear in the output; if a value is missing or empty in Vault, the secret is skipped with a warning. `--dry-run` only shows what would happen.
 
 Secrets cannot be stored in a template: when creating a repo from a template, GitHub only copies files. That is why the bootstrap sets them.
 
 ## Drift watchdog
 
-`drift.yml` calls `drift/drift.sh` and checks every active repo weekly: one `typ-` and one `thema-` topic, branch `dev`, call of the group workflow with `concurrency`, no own runners in public repos, the group's secrets present and no old secret names. The report lands as the issue "Drift-Bericht" (drift report) in the calling private repo (ci-drift); without findings, the issue is closed. Read access via a small dedicated GitHub App (secrets `DRIFT_APP_ID`, `DRIFT_APP_PRIVATE_KEY` from Vault `extern/github/drift-app`, read-only permissions only, installed on all repos); the workflow fetches a token per run via `actions/create-github-app-token`. No PAT.
+`drift.yml` calls `drift/drift.sh` and checks every active repo weekly: one `typ-` and one `thema-` topic, branch `dev`, call of the group workflow at `@v1` (commented-out calls do not count, any other ref is reported) with `concurrency`, no own runners in public repos, the group's secrets present (also for groups without a workflow) and no old secret names; if the secret names of a repo cannot be read, this check is skipped. The report lands as the issue "Drift-Bericht" (drift report) in the calling private repo (ci-drift); without findings, the issue is closed. Read access via a small dedicated GitHub App (secrets `DRIFT_APP_ID`, `DRIFT_APP_PRIVATE_KEY` from Vault `extern/github/drift-app`, read-only permissions only, installed on all repos); the workflow fetches a token per run via `actions/create-github-app-token`. No PAT.
 
 ## Design scheme
 

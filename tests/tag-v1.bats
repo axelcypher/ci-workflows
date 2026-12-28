@@ -83,7 +83,6 @@ tags() { ls "$HUB/repos/alice/app/git/ref/tags"; }
 }
 
 @test "v1 fehlt nach einem Fehlschlag: ein neuer Lauf legt ihn wieder an" {
-  bug "CW-10: ist v1 einmal gelöscht, bricht jeder neue Lauf ab und v1 lässt sich mit dem Workflow nicht wiederherstellen"
   github
   fails 403 "PATCH *"
   fails 500 "POST * ref=refs/tags/v1 *"
@@ -93,4 +92,14 @@ tags() { ls "$HUB/repos/alice/app/git/ref/tags"; }
   run move
   [ "$status" -eq 0 ]
   equal "$(tag v1)" "$NEW"
+}
+
+@test "v1 nicht lesbar ist nicht dasselbe wie v1 fehlt" {
+  github
+  for failure in 500 403 netz; do
+    fails_once "$failure" "GET *git/ref/tags/v1*"
+    run move
+    [ "$status" -ne 0 ] || { echo "$failure geht durch"; return 1; }
+    equal "$(writes)" ""
+  done
 }

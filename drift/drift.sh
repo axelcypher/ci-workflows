@@ -38,7 +38,7 @@ mapfile -t repos <<< "$list"
 
 # Prüft ein Repo gegen eine Gruppe; ein Repo, das mehreres baut, hat mehrere typ-Topics und wird gegen jede geprüft.
 check_group() {
-  local group="$1" b wf files f body callers="" no_concurrency="" secrets s
+  local group="$1" b wf files f body callers="" no_concurrency="" other_ref="" call secrets s
   prof() { yq -r "(.groups.\"$group\".$1 // .defaults.$1) | $2" "$profiles"; }
   for b in $(prof branches '.[]'); do
     grep -qx "$b" <<< "$branches_seen" && continue
@@ -47,19 +47,24 @@ check_group() {
   done
 
   wf="$(prof workflow '.')"
-  [ -n "$wf" ] || return 0
-  files="$(gh api "repos/$repo/contents/.github/workflows" --jq '.[].path' 2> /dev/null || true)"
-  for f in $files; do
-    body="$(gh api "repos/$repo/contents/$f" -H 'Accept: application/vnd.github.raw' 2> /dev/null || true)"
-    if grep -q "axelcypher/ci-workflows/.github/workflows/$wf@" <<< "$body"; then
-      callers+="$f "
-      grep -q '^concurrency:' <<< "$body" || no_concurrency+="$f "
-    fi
-  done
-  [ -n "$callers" ] || findings+=("kein Workflow ruft ci-workflows/$wf auf")
-  [ -z "$no_concurrency" ] || findings+=("ohne concurrency: $no_concurrency")
+  if [ -n "$wf" ]; then
+    # Nur echte Aufrufe zählen, keine auskommentierten.
+    call="^[[:space:]]*uses:[[:space:]]*[\"']?axelcypher/ci-workflows/\.github/workflows/${wf//./\\.}@"
+    files="$(gh api "repos/$repo/contents/.github/workflows" --jq '.[].path' 2> /dev/null || true)"
+    for f in $files; do
+      body="$(gh api "repos/$repo/contents/$f" -H 'Accept: application/vnd.github.raw' 2> /dev/null || true)"
+      if grep -qE "$call" <<< "$body"; then
+        callers+="$f "
+        grep -q '^concurrency:' <<< "$body" || no_concurrency+="$f "
+        ! grep -E "$call" <<< "$body" | grep -qvE "${call}v1[\"']?([[:space:]]|\$)" || other_ref+="$f "
+      fi
+    done
+    [ -n "$callers" ] || findings+=("kein Workflow ruft ci-workflows/$wf auf")
+    [ -z "$other_ref" ] || findings+=("ci-workflows/$wf nicht auf @v1: $other_ref")
+    [ -z "$no_concurrency" ] || findings+=("ohne concurrency: $no_concurrency")
+  fi
 
-  secrets="$(gh api "repos/$repo/actions/secrets" --jq '.secrets[].name' 2> /dev/null || echo '?')"
+  secrets="$(gh api "repos/$repo/actions/secrets" --jq '.secrets[].name' 2> /dev/null)" || secrets='?' # gh schreibt auch Fehlerantworten auf stdout
   [ "$secrets" != '?' ] || return 0
   for s in $(prof secrets 'keys | .[]'); do
     grep -qx "$s" <<< "$secrets" || findings+=("Secret $s fehlt")
@@ -96,7 +101,7 @@ for line in "${repos[@]}"; do
       grep -vE '^[[:space:]]*#' <<< "$body" | grep -E 'self-hosted|helen-linux|RUNNER_PROFIL|CI_RUNNER' \
         | grep -v 'github.event.repository.private &&' | grep -q . && self_hosted=1
     done
-    secrets="$(gh api "repos/$repo/actions/secrets" --jq '.secrets[].name' 2> /dev/null || echo '?')"
+    secrets="$(gh api "repos/$repo/actions/secrets" --jq '.secrets[].name' 2> /dev/null)" || secrets='?' # gh schreibt auch Fehlerantworten auf stdout
     if [ "$secrets" != '?' ]; then
       for s in $legacy_names; do
         grep -qx "$s" <<< "$secrets" && findings+=("alter Secret-Name $s")

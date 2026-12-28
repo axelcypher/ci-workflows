@@ -147,15 +147,19 @@ draft() { # <tag> <commit> <datei>: Entwurf eines abgebrochenen Laufs
 }
 
 @test "Pfad mit Leerzeichen ist ein Pfad" {
-  bug "CW-8: ein Pfad mit Leerzeichen in files wird an den Leerzeichen zerlegt, das Release scheitert"
   new_checkout
   echo x > "dist/App Setup.msi"
   publish tag=v1.2.3 files="dist/App Setup.msi"
   equal "$(assets v1.2.3)" "App.Setup.msi"
 }
 
+@test "mehrere Pfade in einer Zeile gehen weiterhin" {
+  new_checkout
+  publish tag=v1.2.3 files='  dist/*.msi dist/SHA256SUMS.txt '
+  equal "$(assets v1.2.3)" "SHA256SUMS.txt,app.msi"
+}
+
 @test "zweiter Lauf mit einer Datei, die GitHub umbenannt hat" {
-  bug "CW-9: eine Datei mit Leerzeichen im Namen gilt beim zweiten Lauf als fehlend, der Lauf scheitert"
   new_checkout
   echo x > "dist/App Setup.msi"
   publish tag=v1.2.3 files='dist/*'

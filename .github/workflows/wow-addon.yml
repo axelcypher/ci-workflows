@@ -69,9 +69,14 @@ jobs:
         if: inputs.generator-command != ''
         env:
           GEN: ${{ inputs.generator-command }}
+          # sonst gälte der __pycache__ eines Python-Generators als neue Datei
+          PYTHONDONTWRITEBYTECODE: '1'
         run: |
           bash -euo pipefail -c "$GEN"
           git diff --exit-code || { echo "::error::Generator hat Dateien geändert, bitte lokal laufen lassen und committen"; exit 1; }
+          # git diff zeigt neue Dateien nicht
+          new="$(git ls-files --others --exclude-standard)"
+          [ -z "$new" ] || { echo "$new"; echo "::error::Generator hat neue Dateien geschrieben, bitte committen oder in .gitignore eintragen"; exit 1; }
       - name: Lua 5.1 für Offline-Tests
         if: hashFiles('tools/tests/*_test.lua') != ''
         uses: leafo/gh-actions-lua@v11
