@@ -358,7 +358,6 @@ validate() { REPORT="$1" step doku validate Prüfskript; }
 }
 
 @test "Doku: Befund in geänderter Notiz mit Umlaut ist rot" {
-  bug "CW-2: Befunde in geänderten Notizen mit Umlaut im Namen gelten als nicht geändert, der PR wird grün"
   vault_pr "docs/Geräte.md" docs/Alt.md
   run validate $'ISSUE docs/Geräte.md: Verweis fehlt\nissues 1'
   [ "$status" -eq 1 ]

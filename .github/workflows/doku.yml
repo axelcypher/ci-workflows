@@ -60,7 +60,8 @@ jobs:
             echo "::error::Prüfskript ohne Ergebnis abgebrochen"; cat ../report.txt; exit 1
           fi
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ -n "$BASE" ]; then
-            git diff --name-only "$BASE" HEAD > ../changed.txt
+            # quotePath=false: sonst schreibt git Umlaute im Namen maskiert und der Vergleich unten findet sie nicht
+            git -c core.quotePath=false diff --name-only "$BASE" HEAD > ../changed.txt
             # ISSUE-Zeilen nennen den Dateipfad; nur die geänderten Dateien zählen.
             grep '^ISSUE' ../report.txt | grep -F -f ../changed.txt > ../mine.txt || true
             if [ -s ../mine.txt ]; then
