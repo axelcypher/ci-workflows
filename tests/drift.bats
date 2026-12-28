@@ -180,7 +180,6 @@ expect_findings() {
 }
 
 @test "Repo-Liste nicht lesbar: der Lauf scheitert, statt „Keine Abweichungen“ zu melden" {
-  bug "CW-1: kann die Repo-Liste nicht gelesen werden, meldet der Wächter 'Keine Abweichungen' und das Issue wird geschlossen"
   github_repo app
   GH_TOKEN="" run drift
   [ "$status" -ne 0 ]

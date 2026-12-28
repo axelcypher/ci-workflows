@@ -27,11 +27,14 @@ add() { report+="$1"$'\n'; }
 # Templates (typ-template) haben bewusst kein thema-Topic und keine CI; sie fallen hier heraus.
 jq_row='select((.archived | not) and (.is_template | not)) | [.name, .visibility, (.topics | join(","))] | @tsv'
 if gh api 'installation/repositories?per_page=1' --silent 2> /dev/null; then
-  mapfile -t repos < <(gh api 'installation/repositories?per_page=100' --paginate \
-    --jq ".repositories[] | select(.owner.login == \"$owner\") | $jq_row")
+  list="$(gh api 'installation/repositories?per_page=100' --paginate \
+    --jq ".repositories[] | select(.owner.login == \"$owner\") | $jq_row")"
 else
-  mapfile -t repos < <(gh api "users/$owner/repos?per_page=100&type=owner" --paginate --jq ".[] | $jq_row")
+  list="$(gh api "users/$owner/repos?per_page=100&type=owner" --paginate --jq ".[] | $jq_row")"
 fi
+# Ohne Liste wurde nichts geprüft: abbrechen, sonst sähe der Bericht sauber aus und das Issue würde geschlossen.
+[ -n "$list" ] || { echo "Keine Repos von $owner lesbar" >&2; exit 1; }
+mapfile -t repos <<< "$list"
 
 # Prüft ein Repo gegen eine Gruppe; ein Repo, das mehreres baut, hat mehrere typ-Topics und wird gegen jede geprüft.
 check_group() {
