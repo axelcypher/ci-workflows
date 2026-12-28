@@ -31,20 +31,26 @@ publish() {
   echo "notes-file=$out" >> "${GITHUB_OUTPUT:-/dev/null}"
 
   shopt -s nullglob
-  local files=() line matched
-  while IFS= read -r line; do
+  local files=() line matched IFS
+  while IFS=$' \t' read -r line; do
     line="${line%$'\r'}"
     line="${line//\\//}" # Windows paths: backslashes would be glob escapes
     [ -n "${line// }" ] || continue
-    # shellcheck disable=SC2206 # the line is a glob on purpose
+    # The line is one path or glob and may contain spaces.
+    IFS=''
+    # shellcheck disable=SC2206 # a glob on purpose
     matched=($line)
+    unset IFS
+    # No such file: several paths on one line, separated by spaces, have always worked too.
+    # shellcheck disable=SC2206
+    [ ${#matched[@]} -gt 0 ] && [ -e "${matched[0]}" ] || matched=($line)
     [ ${#matched[@]} -gt 0 ] || { echo "::error::no file matches $line"; return 1; }
     files+=("${matched[@]}")
   done <<< "${FILES:-}"
 
   # Tag run: the tag exists. Otherwise gh creates the tag with the release on TARGET; a tag created with
   # GITHUB_TOKEN starts no further run.
-  local verify=() where=() pre=() at state have missing=() f
+  local verify=() where=() pre=() at state have missing=() f name stored
   if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
     verify=(--verify-tag)
   else
@@ -60,7 +66,12 @@ publish() {
   if [ "${state%% *}" = false ]; then
     # Published (second run, or another job of the same release): only add missing files, never replace any.
     have="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
-    for f in "${files[@]}"; do grep -qxF "$(basename "$f")" <<< "$have" || missing+=("$f"); done
+    # GitHub stores "App Setup.msi" as "App.Setup.msi": compare with that name, too.
+    for f in "${files[@]}"; do
+      name="$(basename "$f")"
+      stored="$(LC_ALL=C sed 's/[^A-Za-z0-9_+@-]\{1,\}/./g' <<< "$name")"
+      grep -qxF -e "$name" -e "$stored" <<< "$have" || missing+=("$f")
+    done
     if [ ${#missing[@]} -gt 0 ]; then gh release upload "$TAG" "${missing[@]}"; else echo "::notice::$TAG has all files"; fi
     return 0
   fi

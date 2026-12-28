@@ -102,13 +102,18 @@ expect_findings() {
 }
 
 @test "Workflow auskommentiert oder nicht auf v1: der Standard ist nicht erfüllt" {
-  bug "CW-7: ein auskommentierter Aufruf oder ein anderer Stand als @v1 gilt als Aufruf des Gruppen-Workflows"
   good_repo app container
   edit_ci_yml app 's/^    uses:/    # uses:/'
   expect_findings "kein Workflow ruft ci-workflows/container.yml auf"
   ci_yml app container.yml@probe
   run drift
   equal "$(tail -n 1 <<< "$output")" "drift 1"
+}
+
+@test "ein vergessener Probe-Stand neben einem Aufruf von v1 fällt auf" {
+  good_repo app container
+  printf '    uses: axelcypher/ci-workflows/.github/workflows/container.yml@probe\n' >> "$HUB/repos/alice/app/contents/.github/workflows/ci.yml"
+  expect_findings "ci-workflows/container.yml nicht auf @v1: .github/workflows/ci.yml "
 }
 
 @test "Secrets: fehlende und alte Namen, nur ganze Namen zählen" {
@@ -120,14 +125,12 @@ expect_findings() {
 }
 
 @test "Secrets einer Gruppe ohne eigenen Workflow werden auch geprüft" {
-  bug "CW-4: fehlende Secrets der Gruppe windows-app meldet der Wächter nie"
   good_repo fenster windows-app
   rm "$HUB/repos/alice/fenster/actions/secrets/LATINUM_SIGN_PASSWORD"
   expect_findings "Secret LATINUM_SIGN_PASSWORD fehlt"
 }
 
 @test "Secrets nicht lesbar: kein Fehlalarm" {
-  bug "CW-3: dürfen die Secret-Namen nicht gelesen werden, meldet der Wächter alle als fehlend"
   good_repo app container
   fails 403 "GET repos/alice/app/actions/secrets*"
   run drift
